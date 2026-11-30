@@ -125,14 +125,21 @@ cards:
         ha-card {
           {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
         }
-  - type: tile
-    entity: {{ vol }}
-    name: Volume
-    vertical: false
-    features_position: inline
-    features:
-      - type: numeric-input
-        style: slider
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: {{ vol }}
+        attribute: enabled
+        state: true
+    card:
+      type: tile
+      entity: {{ vol }}
+      name: Volume
+      vertical: false
+      features_position: inline
+      features:
+        - type: numeric-input
+          style: slider
   - type: tile
     entity: {{ apply_btn }}
     name: ""

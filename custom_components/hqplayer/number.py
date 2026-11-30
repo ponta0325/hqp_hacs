@@ -44,13 +44,18 @@ class HQPlayerVolumeNumber(HQPlayerEntity, NumberEntity):
 
     @property
     def available(self) -> bool:
-        """Return True if volume control is enabled and not busy."""
-        return (
-            super().available
-            and not self.coordinator.busy
-            and self.coordinator.data is not None
-            and self.coordinator.data.volume_enabled
-        )
+        """Return False only when coordinator is busy or offline."""
+        return super().available and not self.coordinator.busy
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool]:
+        """Expose whether volume control is enabled on HQPlayer."""
+        return {
+            "enabled": (
+                self.coordinator.data is not None
+                and self.coordinator.data.volume_enabled
+            )
+        }
 
     @property
     def native_min_value(self) -> float:
@@ -81,6 +86,11 @@ class HQPlayerVolumeNumber(HQPlayerEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Set the volume in dB."""
+        if (
+            self.coordinator.data is None
+            or not self.coordinator.data.volume_enabled
+        ):
+            return
         await self.coordinator.async_execute_command(
             self.coordinator.client.set_volume(value),
             verify=lambda s: s.volume is not None and abs(s.volume - value) < 0.2,

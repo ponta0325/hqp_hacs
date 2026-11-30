@@ -38,6 +38,7 @@ To generate a Lovelace dashboard card with your actual entity IDs automatically 
 {%- set shaper = ents | select('match', '^select\..*_shaper_modulator$') | first | default('select.hqplayer_shaper_modulator') -%}
 {%- set matrix = ents | select('match', '^select\..*_matrix_profile$') | first | default('select.hqplayer_matrix_profile') -%}
 {%- set vol = ents | select('match', '^number\..*_volume$') | first | default('number.hqplayer_volume') -%}
+{%- set apply_btn = ents | select('match', '^button\..*_apply$') | first | default('button.hqplayer_apply') -%}
 type: vertical-stack
 title: HQPlayer
 cards:
@@ -53,10 +54,17 @@ cards:
       {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
       {{ '{%- set apod = states(\'' ~ apod ~ '\') -%}' }}
       {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
+      {{ '{%- set pending = [] -%}' }}
+      {{ '{%- if is_state_attr(\'' ~ mode ~ '\', \'pending\', true) %}{% set pending = pending + [\'Output Mode\'] %}{% endif -%}' }}
+      {{ '{%- if is_state_attr(\'' ~ f1x ~ '\', \'pending\', true) %}{% set pending = pending + [\'Filter 1x\'] %}{% endif -%}' }}
+      {{ '{%- if is_state_attr(\'' ~ fnx ~ '\', \'pending\', true) %}{% set pending = pending + [\'Filter Nx\'] %}{% endif -%}' }}
+      {{ '{%- if is_state_attr(\'' ~ shaper ~ '\', \'pending\', true) %}{% set pending = pending + [\'Shaper\'] %}{% endif -%}' }}
+      {{ '{%- if is_state_attr(\'' ~ matrix ~ '\', \'pending\', true) %}{% set pending = pending + [\'Matrix\'] %}{% endif -%}' }}
       **{{ '{{ st | capitalize }}' }}** — {{ '{% if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] -%}Idle{%- else -%}{{ in_fmt }} {{ in_rate }}/{{ in_bit }}{%- endif %}' }}
       → {{ '{{ out_fmt }} {{ out_rate }}/{{ out_bit }}' }}
 
       Apod {{ '{{ apod }}' }} / {{ '{% if clips > 0 %}<font color="#ff5252"><b>Clips {{ clips }}</b></font>{% else %}Clips {{ clips }}{% endif %}' }}
+      {{ '{% if pending | length > 0 %}<font color="#ffb74d"><b>Pending: {{ pending | join(\', \') }}</b></font>{% endif %}' }}
   - type: tile
     entity: {{ mode }}
     name: Output Mode
@@ -107,4 +115,8 @@ cards:
     features:
       - type: numeric-input
         style: slider
+  - type: tile
+    entity: {{ apply_btn }}
+    name: Apply
+    vertical: false
 ```

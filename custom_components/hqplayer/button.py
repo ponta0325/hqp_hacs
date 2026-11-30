@@ -18,7 +18,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up HQPlayer button entities."""
     coordinator = entry.runtime_data
-    async_add_entities([HQPlayerRefreshButton(coordinator, entry.entry_id)])
+    async_add_entities(
+        [
+            HQPlayerRefreshButton(coordinator, entry.entry_id),
+            HQPlayerApplyButton(coordinator, entry.entry_id),
+        ]
+    )
 
 
 class HQPlayerRefreshButton(HQPlayerEntity, ButtonEntity):
@@ -43,3 +48,31 @@ class HQPlayerRefreshButton(HQPlayerEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Trigger a manual coordinator refresh."""
         await self.coordinator.async_request_refresh()
+
+
+class HQPlayerApplyButton(HQPlayerEntity, ButtonEntity):
+    """Button to apply all staged select changes in one batch."""
+
+    _attr_name = "Apply"
+    _attr_icon = "mdi:check-circle-outline"
+
+    def __init__(
+        self,
+        coordinator: HQPlayerDataUpdateCoordinator,
+        entry_id: str,
+    ) -> None:
+        """Initialize the apply button."""
+        super().__init__(coordinator, entry_id, "apply")
+
+    @property
+    def available(self) -> bool:
+        """Enable Apply only when there are pending changes and not busy."""
+        return (
+            super().available
+            and not self.coordinator.busy
+            and bool(self.coordinator.pending_changes)
+        )
+
+    async def async_press(self) -> None:
+        """Send all staged changes to HQPlayer."""
+        await self.coordinator.async_apply_pending()

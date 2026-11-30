@@ -36,6 +36,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         self.client = client
         self._busy_count = 0
         self._cmd_lock = asyncio.Lock()
+        self.pending_changes: dict[str, str] = {}
         self._stop_event = asyncio.Event()
         self._sub_task: asyncio.Task[None] | None = None
 
@@ -71,6 +72,48 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
     def busy(self) -> bool:
         """Return True while a command and post-command refresh are in progress."""
         return self._busy_count > 0
+
+    def stage_change(self, key: str, option: str) -> None:
+        """Stage a select option change to be sent on Apply."""
+        self.pending_changes[key] = option
+        self.async_update_listeners()
+
+    async def async_apply_pending(self) -> None:
+        """Send all staged select changes in order and wait until reflected."""
+        if not self.pending_changes:
+            return
+        changes = dict(self.pending_changes)
+        order = ("output_mode", "filter_1x", "filter_nx", "shaper", "matrix_profile")
+        senders = {
+            "output_mode": self.client.set_output_mode,
+            "filter_1x": self.client.set_filter_1x,
+            "filter_nx": self.client.set_filter_nx,
+            "shaper": self.client.set_shaper,
+            "matrix_profile": self.client.set_matrix_profile,
+        }
+        getters = {
+            "output_mode": lambda s: s.output_mode,
+            "filter_1x": lambda s: s.filter_1x,
+            "filter_nx": lambda s: s.filter_nx,
+            "shaper": lambda s: s.shaper,
+            "matrix_profile": lambda s: s.matrix_profile,
+        }
+
+        async def _send_all() -> None:
+            for key in order:
+                if key in changes:
+                    await senders[key](changes[key])
+
+        def _verify_all(state: HQPlayerState) -> bool:
+            return all(getters[k](state) == v for k, v in changes.items())
+
+        try:
+            await self.async_execute_command(_send_all(), verify=_verify_all)
+        finally:
+            for k in changes:
+                if self.pending_changes.get(k) == changes[k]:
+                    self.pending_changes.pop(k, None)
+            self.async_update_listeners()
 
     async def async_execute_command(
         self,

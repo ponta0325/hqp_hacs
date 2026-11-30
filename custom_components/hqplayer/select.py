@@ -126,7 +126,10 @@ class HQPlayerSelect(HQPlayerEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        """Return the currently selected option."""
+        """Return staged option if pending, otherwise current HQPlayer option."""
+        pending = self.coordinator.pending_changes.get(self.entity_description.key)
+        if pending is not None and pending in self.options:
+            return pending
         if self.coordinator.data is None:
             return None
         current = self.entity_description.current_fn(self.coordinator.data)
@@ -135,8 +138,19 @@ class HQPlayerSelect(HQPlayerEntity, SelectEntity):
         return None
 
     async def async_select_option(self, option: str) -> None:
-        """Change the selected option."""
-        await self.coordinator.async_execute_command(
-            self.entity_description.select_fn(self.coordinator.client, option),
-            verify=lambda s: self.entity_description.current_fn(s) == option,
+        """Stage the selected option (sent when Apply button is pressed)."""
+        self.coordinator.stage_change(self.entity_description.key, option)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Expose whether this select entity has an unapplied pending change."""
+        key = self.entity_description.key
+        applied = (
+            self.entity_description.current_fn(self.coordinator.data)
+            if self.coordinator.data is not None
+            else None
         )
+        return {
+            "pending": key in self.coordinator.pending_changes,
+            "applied_value": applied,
+        }

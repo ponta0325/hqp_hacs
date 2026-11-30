@@ -65,14 +65,16 @@ class HQPlayerApplyButton(HQPlayerEntity, ButtonEntity):
         super().__init__(coordinator, entry_id, "apply")
 
     @property
-    def available(self) -> bool:
-        """Enable Apply only when there are pending changes and not busy."""
-        return (
-            super().available
-            and not self.coordinator.busy
-            and bool(self.coordinator.pending_changes)
-        )
+    def extra_state_attributes(self) -> dict[str, bool]:
+        """Expose whether Apply is enabled (pending changes exist and not busy)."""
+        return {
+            "enabled": (
+                not self.coordinator.busy
+                and bool(self.coordinator.pending_changes)
+            )
+        }
 
     async def async_press(self) -> None:
         """Send all staged changes to HQPlayer."""
-        await self.coordinator.async_apply_pending()
+        if not self.coordinator.busy and self.coordinator.pending_changes:
+            await self.coordinator.async_apply_pending()

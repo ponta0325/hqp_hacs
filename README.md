@@ -52,12 +52,16 @@ cards:
       {{ '{%- set out_fmt = states(\'' ~ out_fmt ~ '\') -%}' }}
       {{ '{%- set out_rate = states(\'' ~ out_rate ~ '\') -%}' }}
       {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
-      {{ '{%- set apod = states(\'' ~ apod ~ '\') -%}' }}
+      {{ '{%- set apod = states(\'' ~ apod ~ '\') | int(0) -%}' }}
       {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
-      **{{ '{{ st | capitalize }}' }}** — {{ '{% if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] -%}Idle{%- else -%}{{ in_fmt }} {{ in_rate }}/{{ in_bit }}{%- endif %}' }}
-      → {{ '{{ out_fmt }} {{ out_rate }}/{{ out_bit }}' }}
-
-      Apod {{ '{{ apod }}' }} / {{ '{% if clips > 0 %}<font color="#ff5252"><b>Clips {{ clips }}</b></font>{% else %}Clips {{ clips }}{% endif %}' }}
+      {{ '{%- set st_color = \'#66bb6a\' if st == \'playing\' else (\'#ffd54f\' if st == \'paused\' else \'#9e9e9e\') -%}' }}
+      {{ '{%- set in_str = \'Idle\' if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] else (in_fmt ~ \' \' ~ in_rate ~ \'/\' ~ in_bit) -%}' }}
+      {{ '{%- set out_str = out_fmt ~ \' \' ~ out_rate ~ \'/\' ~ out_bit -%}' }}
+      {{ '{%- set clips_str = \'<font color="#ff5252"><b>\' ~ clips ~ \'</b></font>\' if clips > 0 else clips -%}' }}
+      {{ '{%- set apod_str = \'<font color="#ffd54f"><b>\' ~ apod ~ \'</b></font>\' if apod > 0 else apod -%}' }}
+      | State | Limits / Apod | Input | Output |
+      | :--- | :--- | :--- | :--- |
+      | <font color="{{ '{{ st_color }}' }}"><b>{{ '{{ st | capitalize }}' }}</b></font> | {{ '{{ clips_str }}' }} / {{ '{{ apod_str }}' }} | {{ '{{ in_str }}' }} | {{ '{{ out_str }}' }} |
   - type: tile
     entity: {{ mode }}
     name: Output Mode

@@ -17,3 +17,94 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPlaye
 1. Add this repository as a custom repository in HACS (Category: **Integration**).
 2. Install **HQPlayer** and restart Home Assistant.
 3. Go to **Settings -> Devices & Services -> Add Integration -> HQPlayer** and enter your HQPlayer host and port (`4321`).
+
+## Dashboard Card Generator
+To generate a Lovelace dashboard card with your actual entity IDs automatically filled in, paste the following snippet into Home Assistant **Developer Tools -> Template**, then copy the generated YAML into a **Manual** dashboard card:
+
+```jinja2
+{%- set ents = states | selectattr('attributes.friendly_name', 'defined') | map(attribute='entity_id') | list -%}
+{%- set p_state = ents | select('match', '^sensor\..*_playback_state$') | first | default('sensor.hqplayer_playback_state') -%}
+{%- set in_fmt = ents | select('match', '^sensor\..*_input_format$') | first | default('sensor.hqplayer_input_format') -%}
+{%- set in_rate = ents | select('match', '^sensor\..*_input_sample_rate$') | first | default('sensor.hqplayer_input_sample_rate') -%}
+{%- set in_bit = ents | select('match', '^sensor\..*_input_bit_depth$') | first | default('sensor.hqplayer_input_bit_depth') -%}
+{%- set out_fmt = ents | select('match', '^sensor\..*_output_format$') | first | default('sensor.hqplayer_output_format') -%}
+{%- set out_rate = ents | select('match', '^sensor\..*_output_sample_rate$') | first | default('sensor.hqplayer_output_sample_rate') -%}
+{%- set out_bit = ents | select('match', '^sensor\..*_output_bit_depth$') | first | default('sensor.hqplayer_output_bit_depth') -%}
+{%- set apod = ents | select('match', '^sensor\..*_apodization_count$') | first | default('sensor.hqplayer_apodization_count') -%}
+{%- set clips = ents | select('match', '^sensor\..*_clips_count$') | first | default('sensor.hqplayer_clips_count') -%}
+{%- set mode = ents | select('match', '^select\..*_output_mode$') | first | default('select.hqplayer_output_mode') -%}
+{%- set f1x = ents | select('match', '^select\..*_filter_1x$') | first | default('select.hqplayer_filter_1x') -%}
+{%- set fnx = ents | select('match', '^select\..*_filter_nx$') | first | default('select.hqplayer_filter_nx') -%}
+{%- set shaper = ents | select('match', '^select\..*_shaper_modulator$') | first | default('select.hqplayer_shaper_modulator') -%}
+{%- set matrix = ents | select('match', '^select\..*_matrix_profile$') | first | default('select.hqplayer_matrix_profile') -%}
+{%- set vol = ents | select('match', '^number\..*_volume$') | first | default('number.hqplayer_volume') -%}
+type: vertical-stack
+title: HQPlayer
+cards:
+  - type: markdown
+    text_only: true
+    content: |-
+      {{ '{%- set st = states(\'' ~ p_state ~ '\') -%}' }}
+      {{ '{%- set in_fmt = states(\'' ~ in_fmt ~ '\') -%}' }}
+      {{ '{%- set in_rate = states(\'' ~ in_rate ~ '\') -%}' }}
+      {{ '{%- set in_bit = states(\'' ~ in_bit ~ '\') -%}' }}
+      {{ '{%- set out_fmt = states(\'' ~ out_fmt ~ '\') -%}' }}
+      {{ '{%- set out_rate = states(\'' ~ out_rate ~ '\') -%}' }}
+      {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
+      {{ '{%- set apod = states(\'' ~ apod ~ '\') -%}' }}
+      {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
+      **{{ '{{ st | capitalize }}' }}** — {{ '{% if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] -%}Idle{%- else -%}{{ in_fmt }} {{ in_rate }}/{{ in_bit }}{%- endif %}' }}
+      → {{ '{{ out_fmt }} {{ out_rate }}/{{ out_bit }}' }}
+
+      Apod {{ '{{ apod }}' }} / {{ '{% if clips > 0 %}<font color="#ff5252"><b>Clips {{ clips }}</b></font>{% else %}Clips {{ clips }}{% endif %}' }}
+  - type: tile
+    entity: {{ mode }}
+    name: Output Mode
+    icon: mdi:swap-horizontal
+    hide_state: true
+    vertical: false
+    features_position: inline
+    features:
+      - type: select-options
+  - type: tile
+    entity: {{ f1x }}
+    name: Filter 1x
+    hide_state: true
+    vertical: false
+    features_position: inline
+    features:
+      - type: select-options
+  - type: tile
+    entity: {{ fnx }}
+    name: Filter Nx
+    hide_state: true
+    vertical: false
+    features_position: inline
+    features:
+      - type: select-options
+  - type: tile
+    entity: {{ shaper }}
+    name: Shaper / Modulator
+    hide_state: true
+    vertical: false
+    features_position: inline
+    features:
+      - type: select-options
+  - type: tile
+    entity: {{ matrix }}
+    name: Matrix
+    icon: mdi:equalizer
+    hide_state: true
+    vertical: false
+    features_position: inline
+    features:
+      - type: select-options
+  - type: tile
+    entity: {{ vol }}
+    name: Volume
+    vertical: false
+    features_position: inline
+    features:
+      - type: numeric-input
+        style: slider
+```

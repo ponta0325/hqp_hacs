@@ -64,7 +64,7 @@ cards:
       | <font color="{{ '{{ st_color }}' }}"><b>{{ '{{ st | capitalize }}' }}</b></font> | {{ '{{ clips_str }}' }} / {{ '{{ apod_str }}' }} | {{ '{{ in_str }}' }} | {{ '{{ out_str }}' }} |
   - type: tile
     entity: {{ mode }}
-    name: Output Mode
+    name: Output Mode (Instant)
     icon: mdi:swap-horizontal
     hide_state: true
     vertical: false

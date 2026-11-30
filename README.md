@@ -42,10 +42,10 @@ To generate a Lovelace dashboard card with your actual entity IDs automatically 
 type: vertical-stack
 title: HQPlayer
 cards:
-  - type: horizontal-stack
+  - type: custom:mod-card
     card_mod:
       style:
-        .: |
+        hui-horizontal-stack-card$: |
           #root > :first-child {
             flex: 1 1 auto !important;
           }
@@ -53,33 +53,35 @@ cards:
             flex: 0 0 96px !important;
             max-width: 96px !important;
           }
-    cards:
-      - type: markdown
-        text_only: true
-        content: |-
-          {{ '{%- set st = states(\'' ~ p_state ~ '\') -%}' }}
-          {{ '{%- set in_fmt = states(\'' ~ in_fmt ~ '\') -%}' }}
-          {{ '{%- set in_rate = states(\'' ~ in_rate ~ '\') -%}' }}
-          {{ '{%- set in_bit = states(\'' ~ in_bit ~ '\') -%}' }}
-          {{ '{%- set out_fmt = states(\'' ~ out_fmt ~ '\') -%}' }}
-          {{ '{%- set out_rate = states(\'' ~ out_rate ~ '\') -%}' }}
-          {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
-          {{ '{%- set apod = states(\'' ~ apod ~ '\') -%}' }}
-          {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
-          **{{ '{{ st | capitalize }}' }}** — {{ '{% if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] -%}Idle{%- else -%}{{ in_fmt }} {{ in_rate }}/{{ in_bit }}{%- endif %}' }}
-          → {{ '{{ out_fmt }} {{ out_rate }}/{{ out_bit }}' }}
+    card:
+      type: horizontal-stack
+      cards:
+        - type: markdown
+          text_only: true
+          content: |-
+            {{ '{%- set st = states(\'' ~ p_state ~ '\') -%}' }}
+            {{ '{%- set in_fmt = states(\'' ~ in_fmt ~ '\') -%}' }}
+            {{ '{%- set in_rate = states(\'' ~ in_rate ~ '\') -%}' }}
+            {{ '{%- set in_bit = states(\'' ~ in_bit ~ '\') -%}' }}
+            {{ '{%- set out_fmt = states(\'' ~ out_fmt ~ '\') -%}' }}
+            {{ '{%- set out_rate = states(\'' ~ out_rate ~ '\') -%}' }}
+            {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
+            {{ '{%- set apod = states(\'' ~ apod ~ '\') -%}' }}
+            {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
+            **{{ '{{ st | capitalize }}' }}** — {{ '{% if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] -%}Idle{%- else -%}{{ in_fmt }} {{ in_rate }}/{{ in_bit }}{%- endif %}' }}
+            → {{ '{{ out_fmt }} {{ out_rate }}/{{ out_bit }}' }}
 
-          Apod {{ '{{ apod }}' }} / {{ '{% if clips > 0 %}<font color="#ff5252"><b>Clips {{ clips }}</b></font>{% else %}Clips {{ clips }}{% endif %}' }}
-      - type: tile
-        entity: {{ apply_btn }}
-        name: Apply
-        hide_state: true
-        vertical: true
-        tap_action:
-          action: toggle
-        icon_tap_action:
-          action: none
-        features_position: bottom
+            Apod {{ '{{ apod }}' }} / {{ '{% if clips > 0 %}<font color="#ff5252"><b>Clips {{ clips }}</b></font>{% else %}Clips {{ clips }}{% endif %}' }}
+        - type: tile
+          entity: {{ apply_btn }}
+          name: Apply
+          hide_state: true
+          vertical: true
+          tap_action:
+            action: toggle
+          icon_tap_action:
+            action: none
+          features_position: bottom
   - type: tile
     entity: {{ mode }}
     name: Output Mode

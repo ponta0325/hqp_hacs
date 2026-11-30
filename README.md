@@ -44,13 +44,15 @@ title: HQPlayer
 cards:
   - type: horizontal-stack
     card_mod:
-      style: |
-        #root > :first-child {
-          flex: 1 1 auto !important;
-        }
-        #root > :last-child {
-          flex: 0 0 96px !important;
-        }
+      style:
+        .: |
+          #root > :first-child {
+            flex: 1 1 auto !important;
+          }
+          #root > :last-child {
+            flex: 0 0 96px !important;
+            max-width: 96px !important;
+          }
     cards:
       - type: markdown
         text_only: true

@@ -125,34 +125,47 @@ class HQPlayerClient:
     async def _send_command(self, xml_command: str) -> ET.Element:
         """Send an XML command and read a single complete XML response element."""
         async with self._lock:
-            if not self.connected:
-                await self.connect()
-
-            assert self._reader is not None
-            assert self._writer is not None
-
             payload = f'<?xml version="1.0" encoding="UTF-8"?>{xml_command}\n'.encode(
                 "utf-8"
             )
-            try:
-                self._writer.write(payload)
-                await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
-                resp = await asyncio.wait_for(
-                    self._read_xml_element(self._reader),
-                    timeout=self.timeout,
-                )
-                if resp.attrib.get("result") not in (None, "OK"):
-                    _LOGGER.warning(
-                        "HQPlayer command %s returned: %s",
-                        xml_command,
-                        ET.tostring(resp, encoding="unicode"),
+            last_err: Exception | None = None
+            for attempt in range(2):
+                was_connected = self.connected
+                if not was_connected:
+                    await self.connect()
+
+                assert self._reader is not None
+                assert self._writer is not None
+
+                try:
+                    self._writer.write(payload)
+                    await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
+                    resp = await asyncio.wait_for(
+                        self._read_xml_element(self._reader),
+                        timeout=self.timeout,
                     )
-                return resp
-            except (OSError, TimeoutError, EOFError, ET.ParseError) as err:
-                await self.disconnect()
-                raise HQPlayerConnectionError(
-                    f"Communication error with {self.host}:{self.port}: {err}"
-                ) from err
+                    if resp.attrib.get("result") not in (None, "OK"):
+                        _LOGGER.warning(
+                            "HQPlayer command %s returned: %s",
+                            xml_command,
+                            ET.tostring(resp, encoding="unicode"),
+                        )
+                    return resp
+                except (OSError, TimeoutError, EOFError, ET.ParseError) as err:
+                    await self.disconnect()
+                    last_err = err
+                    if was_connected and attempt == 0:
+                        _LOGGER.debug(
+                            "Reconnecting after idle socket error (%s): %s",
+                            xml_command,
+                            err,
+                        )
+                        continue
+                    break
+
+            raise HQPlayerConnectionError(
+                f"Communication error with {self.host}:{self.port}: {last_err}"
+            ) from last_err
 
     @staticmethod
     async def _read_xml_element(reader: asyncio.StreamReader) -> ET.Element:

@@ -3,6 +3,8 @@
  * Subscribes to Home Assistant WebSocket command `hqplayer/subscribe_meter`.
  */
 
+import "./hqplayer-status-card.js";
+
 const INFERNO_STOPS = [
   [0.0, [4, 3, 14]],
   [0.14, [31, 12, 72]],
@@ -429,8 +431,18 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       }
     }
 
-    ctx.font = "10px system-ui, -apple-system, sans-serif";
     ctx.textBaseline = "middle";
+
+    // Draw top maximum frequency label explicitly
+    const maxLabel = `${formatFreq(bw)}Hz`;
+    ctx.font = "600 10px system-ui, -apple-system, sans-serif";
+    const maxTw = ctx.measureText(maxLabel).width;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.fillRect(4, 2, maxTw + 6, 14);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.fillText(maxLabel, 7, 9);
+
+    ctx.font = "10px system-ui, -apple-system, sans-serif";
 
     for (const freq of ticks) {
       let normY = 0;
@@ -440,7 +452,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
         normY = freq / bw;
       }
       const y = Math.round((1 - normY) * (h - 1));
-      if (y < 10 || y > h - 10) continue;
+      if (y < 24 || y > h - 10) continue;
 
       // Subtle horizontal gridline
       ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";

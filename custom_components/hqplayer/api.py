@@ -53,6 +53,8 @@ class HQPlayerState:
     input_bits: str | None = None
     output_format: str | None = None
     output_bits: str | None = None
+    active_filter: str | None = None
+    active_shaper: str | None = None
     apod: int | None = None
     clips: int | None = None
 
@@ -350,6 +352,8 @@ class HQPlayerClient:
         output_bits = f"{active_bits}bit" if active_bits else None
         apod = self._parse_int(s_attrs.get("apod"))
         clips = self._parse_int(s_attrs.get("clips"))
+        active_filter = s_attrs.get("active_filter")
+        active_shaper = s_attrs.get("active_shaper")
 
         return replace(
             current,
@@ -360,6 +364,8 @@ class HQPlayerClient:
             output_sample_rate=output_sr,
             output_format=output_fmt,
             output_bits=output_bits,
+            active_filter=active_filter if active_filter else current.active_filter,
+            active_shaper=active_shaper if active_shaper else current.active_shaper,
             apod=apod if apod is not None else current.apod,
             clips=clips if clips is not None else current.clips,
         )
@@ -550,6 +556,8 @@ class HQPlayerClient:
             input_bits=input_bits,
             output_format=output_fmt,
             output_bits=output_bits,
+            active_filter=s_attrs.get("active_filter") or None,
+            active_shaper=s_attrs.get("active_shaper") or None,
             apod=self._parse_int(s_attrs.get("apod")),
             clips=self._parse_int(s_attrs.get("clips")),
             filters_1x=filters_1x,

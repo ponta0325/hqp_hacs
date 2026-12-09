@@ -209,6 +209,8 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.sample_rates, ["Auto", "384000", "768000"])
         self.assertEqual(state.matrix_profiles, ["DX1", "LANDER"])
         self.assertEqual(state.matrix_profile, "LANDER")
+        self.assertEqual(state.active_filter, "poly-sinc-gauss-long")
+        self.assertEqual(state.active_shaper, "LNS15")
 
         # Switch output mode to SDM (DSD), change matrix profile and volume
         await self.client.set_output_mode("SDM (DSD)")
@@ -282,6 +284,13 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(stopped.input_format)
         self.assertIsNone(stopped.input_bits)
         self.assertIsNone(stopped.output_sample_rate)
+
+        active_el = ET.fromstring(
+            '<Status state="2" active_filter="poly-sinc-ext2" active_shaper="ASDM7EC-fast" apod="1" clips="0"/>'
+        )
+        updated = self.client.apply_status_metrics(active_el, base)
+        self.assertEqual(updated.active_filter, "poly-sinc-ext2")
+        self.assertEqual(updated.active_shaper, "ASDM7EC-fast")
 
     async def test_subscribe_status_callbacks_on_disconnect_and_reconnect(self) -> None:
         self.server.drop_after_subscribe = True

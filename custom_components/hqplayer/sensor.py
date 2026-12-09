@@ -92,6 +92,18 @@ SENSOR_DESCRIPTIONS: tuple[HQPlayerSensorDescription, ...] = (
         icon="mdi:alert-circle-outline",
         value_fn=lambda s: s.clips,
     ),
+    HQPlayerSensorDescription(
+        key="active_filter",
+        name="Active Filter",
+        icon="mdi:sine-wave",
+        value_fn=lambda s: s.active_filter,
+    ),
+    HQPlayerSensorDescription(
+        key="active_shaper",
+        name="Active Shaper",
+        icon="mdi:waveform",
+        value_fn=lambda s: s.active_shaper,
+    ),
 )
 
 

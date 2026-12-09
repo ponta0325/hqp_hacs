@@ -66,6 +66,14 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         current_fn=lambda s: s.matrix_profile,
         select_fn=lambda c, v: c.set_matrix_profile(v),
     ),
+    HQPlayerSelectDescription(
+        key="junk_filter",
+        name="Playback Filter",
+        icon="mdi:filter-outline",
+        options_fn=lambda s: s.junk_filters,
+        current_fn=lambda s: s.junk_filter,
+        select_fn=lambda c, v: c.set_junk_filter(v),
+    ),
 )
 
 

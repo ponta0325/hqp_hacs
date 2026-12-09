@@ -47,6 +47,7 @@ class MockHQPlayerServer:
         self.shaper = "10"
         self.rate = "768000"
         self.matrix = "LANDER"
+        self.junk_filter = "1"
         self.commands: list[tuple[str, dict[str, str]]] = []
         self.fail_next_tags: set[str] = set()
         self.drop_after_subscribe: bool = False
@@ -108,6 +109,7 @@ class MockHQPlayerServer:
             return (
                 f'<State active_mode="{self.mode}" active_rate="{self.rate}" '
                 f'filter="{self.filter}" filter1x="{self.filter}" filterNx="{self.filter}" '
+                f'filter_junk="{self.junk_filter}" '
                 f'matrix_profile="{self.matrix}" mode="{self.mode}" rate="{self.rate}" '
                 f'shaper="{self.shaper}" state="2" volume="{self.volume:.1f}"/>'
             )
@@ -156,6 +158,14 @@ class MockHQPlayerServer:
                 '<RatesItem name="768000" value="768000"/>'
                 "</GetRates>"
             )
+        if tag == "GetJunkFilters":
+            return (
+                "<GetJunkFilters>"
+                '<JunkFiltersItem index="0" name="none" value="0"/>'
+                '<JunkFiltersItem index="1" name="18k lp" value="8"/>'
+                '<JunkFiltersItem index="3" name="20k lp" value="1"/>'
+                "</GetJunkFilters>"
+            )
         if tag == "MatrixListProfiles":
             return (
                 "<MatrixListProfiles>"
@@ -184,6 +194,9 @@ class MockHQPlayerServer:
         if tag == "MatrixSetProfile":
             self.matrix = root.attrib["value"]
             return '<MatrixSetProfile result="OK"/>'
+        if tag == "SetJunkFilter":
+            self.junk_filter = root.attrib["value"]
+            return '<SetJunkFilter result="OK"/>'
         return f'<{tag} result="OK"/>'
 
 
@@ -209,17 +222,22 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.sample_rates, ["Auto", "384000", "768000"])
         self.assertEqual(state.matrix_profiles, ["DX1", "LANDER"])
         self.assertEqual(state.matrix_profile, "LANDER")
+        self.assertEqual(state.junk_filters, ["none", "18k lp", "20k lp"])
+        self.assertEqual(state.junk_filter, "20k lp")
         self.assertEqual(state.active_filter, "poly-sinc-gauss-long")
         self.assertEqual(state.active_shaper, "LNS15")
 
-        # Switch output mode to SDM (DSD), change matrix profile and volume
+        # Switch output mode to SDM (DSD), change matrix profile, junk filter, and volume
         await self.client.set_output_mode("SDM (DSD)")
         await self.client.set_matrix_profile("DX1")
+        await self.client.set_junk_filter("18k lp")
         await self.client.set_volume(-6.5)
 
         state2 = await self.client.fetch_full_state()
         self.assertEqual(state2.output_mode, "SDM (DSD)")
         self.assertEqual(state2.matrix_profile, "DX1")
+        self.assertEqual(state2.junk_filter, "18k lp")
+        self.assertEqual(self.server.junk_filter, "8")
         self.assertEqual(state2.volume, -6.5)
         self.assertEqual(state2.shapers, ["ASDM7EC-super", "ASDM5EC"])
         self.assertEqual(state2.sample_rates, ["Auto", "11289600", "22579200"])

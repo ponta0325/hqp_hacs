@@ -21,6 +21,7 @@ _STATE_GETTERS: dict[str, Callable[[HQPlayerState], str | None]] = {
     "filter_nx": lambda s: s.filter_nx,
     "shaper": lambda s: s.shaper,
     "matrix_profile": lambda s: s.matrix_profile,
+    "junk_filter": lambda s: s.junk_filter,
 }
 
 
@@ -137,6 +138,8 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
                 await self.client.set_shaper(changes["shaper"])
             if "matrix_profile" in changes:
                 await self.client.set_matrix_profile(changes["matrix_profile"])
+            if "junk_filter" in changes:
+                await self.client.set_junk_filter(changes["junk_filter"])
 
         def _verify_all(state: HQPlayerState) -> bool:
             return all(_STATE_GETTERS[k](state) == v for k, v in changes.items())

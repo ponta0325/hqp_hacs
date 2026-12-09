@@ -10,7 +10,7 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPlaye
 - **Real-time Spectrogram & L/R Level Meter**: Custom Lovelace card (`custom:hqplayer-spectrogram-card`) streaming FFT spectrum and Peak/RMS levels on demand from HQPlayer TCP port 4322 (`control_port + 1`) via Home Assistant WebSocket API.
 - **Live Status Card**: Custom Lovelace card (`custom:hqplayer-status-card`) showing State, Limits / Apod, Input/Output formats, and active Filter & Modulator.
 - **Entities**:
-  - `select`: Filter 1x, Filter Nx, Shaper / Modulator, Output Mode, Sample Rate, Matrix Profile
+  - `select`: Filter 1x, Filter Nx, Shaper / Modulator, Output Mode, Sample Rate, Matrix Profile, Playback Filter
   - `number`: Volume (dB)
   - `sensor`: Playback State, Input Sample Rate, Output Sample Rate, Input Format, Output Format, Active Filter, Active Shaper, Apodization Count, Clips Count
   - `button`: Refresh, Apply
@@ -53,6 +53,7 @@ To generate a complete Home Assistant **Sections** dashboard (left column: `Stat
 {%- set fnx = ents | select('match', '^select\..*_filter_nx$') | first | default('select.hqplayer_filter_nx') -%}
 {%- set shaper = ents | select('match', '^select\..*_shaper_modulator$') | first | default('select.hqplayer_shaper_modulator') -%}
 {%- set matrix = ents | select('match', '^select\..*_matrix_profile$') | first | default('select.hqplayer_matrix_profile') -%}
+{%- set junk = ents | select('match', '^select\..*_playback_filter$') | first | default('select.hqplayer_playback_filter') -%}
 {%- set vol = ents | select('match', '^number\..*_volume$') | first | default('number.hqplayer_volume') -%}
 {%- set apply_btn = ents | select('match', '^button\..*_apply$') | first | default('button.hqplayer_apply') -%}
 views:
@@ -145,6 +146,22 @@ views:
             entity: {{ matrix }}
             name: Matrix
             icon: mdi:equalizer
+            hide_state: true
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+            card_mod:
+              style: |
+                ha-card {
+                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
+                }
+          - type: tile
+            entity: {{ junk }}
+            name: Playback Filter
+            icon: mdi:filter-outline
             hide_state: true
             vertical: false
             features_position: inline

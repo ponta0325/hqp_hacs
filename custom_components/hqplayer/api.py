@@ -47,6 +47,7 @@ class HQPlayerState:
     output_mode: str | None = None
     sample_rate: str | None = None
     matrix_profile: str | None = None
+    junk_filter: str | None = None
     input_sample_rate: str | None = None
     output_sample_rate: str | None = None
     input_format: str | None = None
@@ -64,6 +65,7 @@ class HQPlayerState:
     output_modes: list[str] = field(default_factory=list)
     sample_rates: list[str] = field(default_factory=list)
     matrix_profiles: list[str] = field(default_factory=list)
+    junk_filters: list[str] = field(default_factory=list)
 
 
 class HQPlayerClient:
@@ -94,6 +96,8 @@ class HQPlayerClient:
         self._mode_id_to_name: dict[str, str] = {}
         self._rate_name_to_val: dict[str, str] = {}
         self._rate_id_to_name: dict[str, str] = {}
+        self._junk_filter_name_to_val: dict[str, str] = {}
+        self._junk_filter_val_to_name: dict[str, str] = {}
         self._options_loaded = False
 
     @property
@@ -314,6 +318,23 @@ class HQPlayerClient:
         resp = await self._send_command("<MatrixGetProfile/>")
         return resp.attrib.get("value")
 
+    async def get_junk_filters(self) -> list[str]:
+        """Fetch available playback/junk filters (<JunkFiltersItem>)."""
+        resp = await self._send_command("<GetJunkFilters/>")
+        names: list[str] = []
+        n2v: dict[str, str] = {}
+        v2n: dict[str, str] = {}
+        for child in resp.findall(".//JunkFiltersItem"):
+            name = child.attrib.get("name")
+            val = child.attrib.get("value")
+            if name and val is not None:
+                names.append(name)
+                n2v[name] = val
+                v2n[val] = name
+        self._junk_filter_name_to_val = n2v
+        self._junk_filter_val_to_name = v2n
+        return names
+
     async def get_volume_range(self) -> tuple[float | None, float | None, bool]:
         """Fetch volume range and enabled flag (<VolumeRange/>)."""
         resp = await self._send_command("<VolumeRange/>")
@@ -354,10 +375,16 @@ class HQPlayerClient:
         clips = self._parse_int(s_attrs.get("clips"))
         active_filter = s_attrs.get("active_filter")
         active_shaper = s_attrs.get("active_shaper")
+        junk_val = s_attrs.get("filter_junk")
 
         return replace(
             current,
             state=state_str,
+            junk_filter=(
+                self._junk_filter_val_to_name.get(junk_val, junk_val)
+                if junk_val is not None
+                else current.junk_filter
+            ),
             input_sample_rate=input_sr,
             input_format=input_fmt,
             input_bits=input_bits,
@@ -436,6 +463,7 @@ class HQPlayerClient:
             sample_rates=current.sample_rates,
             matrix_profiles=current.matrix_profiles,
             matrix_current=matrix_current,
+            junk_filters=current.junk_filters,
             vol_min=vol_min,
             vol_max=vol_max,
             vol_enabled=vol_enabled,
@@ -451,6 +479,7 @@ class HQPlayerClient:
         sample_rates = await self.get_sample_rates()
         matrix_profiles = await self.get_matrix_profiles()
         matrix_current = await self.get_matrix_profile()
+        junk_filters = await self.get_junk_filters()
         vol_min, vol_max, vol_enabled = await self.get_volume_range()
         self._options_loaded = True
 
@@ -464,6 +493,7 @@ class HQPlayerClient:
             sample_rates=sample_rates,
             matrix_profiles=matrix_profiles,
             matrix_current=matrix_current,
+            junk_filters=junk_filters,
             vol_min=vol_min,
             vol_max=vol_max,
             vol_enabled=vol_enabled,
@@ -481,6 +511,7 @@ class HQPlayerClient:
         sample_rates: list[str],
         matrix_profiles: list[str],
         matrix_current: str | None,
+        junk_filters: list[str],
         vol_min: float | None,
         vol_max: float | None,
         vol_enabled: bool,
@@ -502,6 +533,7 @@ class HQPlayerClient:
         shaper_val = st_attrs.get("shaper")
         mode_val = st_attrs.get("mode") or st_attrs.get("active_mode")
         rate_val = st_attrs.get("rate")
+        junk_val = st_attrs.get("filter_junk") or s_attrs.get("filter_junk")
 
         input_sr = meta_attrs.get("samplerate")
         input_bits_raw = meta_attrs.get("bits")
@@ -550,6 +582,11 @@ class HQPlayerClient:
                 else output_sr
             ),
             matrix_profile=matrix_current or st_attrs.get("matrix_profile"),
+            junk_filter=(
+                self._junk_filter_val_to_name.get(junk_val, junk_val)
+                if junk_val is not None
+                else None
+            ),
             input_sample_rate=input_sr,
             output_sample_rate=output_sr,
             input_format=input_fmt,
@@ -566,6 +603,7 @@ class HQPlayerClient:
             output_modes=output_modes,
             sample_rates=sample_rates,
             matrix_profiles=matrix_profiles,
+            junk_filters=junk_filters,
         )
 
     async def set_volume(self, volume_db: float) -> None:
@@ -629,4 +667,11 @@ class HQPlayerClient:
         """Set matrix profile (<MatrixSetProfile value="..."/>)."""
         await self._send_command(
             f"<MatrixSetProfile value={quoteattr(name)}/>", check_result=True
+        )
+
+    async def set_junk_filter(self, name: str) -> None:
+        """Set playback/junk filter by name (<SetJunkFilter value="..."/>)."""
+        val = self._junk_filter_name_to_val.get(name, name)
+        await self._send_command(
+            f'<SetJunkFilter value="{val}"/>', check_result=True
         )

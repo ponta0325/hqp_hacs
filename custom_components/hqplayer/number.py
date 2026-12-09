@@ -92,6 +92,6 @@ class HQPlayerVolumeNumber(HQPlayerEntity, NumberEntity):
         ):
             return
         await self.coordinator.async_execute_command(
-            self.coordinator.client.set_volume(value),
+            lambda: self.coordinator.client.set_volume(value),
             verify=lambda s: s.volume is not None and abs(s.volume - value) < 0.2,
         )

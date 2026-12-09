@@ -30,7 +30,9 @@ sys.modules["hqplayer.api"] = api_mod
 spec.loader.exec_module(api_mod)
 
 HQPlayerClient = api_mod.HQPlayerClient
+HQPlayerCommandError = api_mod.HQPlayerCommandError
 HQPlayerConnectionError = api_mod.HQPlayerConnectionError
+HQPlayerState = api_mod.HQPlayerState
 
 
 class MockHQPlayerServer:
@@ -40,9 +42,14 @@ class MockHQPlayerServer:
         self.mode = "0"  # 0=PCM, 1=SDM (DSD)
         self.volume = -12.0
         self.filter = "1"
+        self.filter_1x = "1"
+        self.filter_nx = "1"
         self.shaper = "10"
         self.rate = "768000"
         self.matrix = "LANDER"
+        self.commands: list[tuple[str, dict[str, str]]] = []
+        self.fail_next_tags: set[str] = set()
+        self.drop_after_subscribe: bool = False
         self.server: asyncio.Server | None = None
         self.port: int = 0
 
@@ -68,6 +75,12 @@ class MockHQPlayerServer:
                 if not text:
                     continue
                 root = ET.fromstring(text)
+                if root.tag == "Status" and root.attrib.get("subscribe") == "1":
+                    self.commands.append((root.tag, dict(root.attrib)))
+                    if self.drop_after_subscribe:
+                        self.drop_after_subscribe = False
+                        break
+                    continue
                 resp = self._dispatch(root)
                 writer.write((resp + "\n").encode("utf-8"))
                 await writer.drain()
@@ -78,6 +91,10 @@ class MockHQPlayerServer:
 
     def _dispatch(self, root: ET.Element) -> str:
         tag = root.tag
+        self.commands.append((tag, dict(root.attrib)))
+        if tag in self.fail_next_tags:
+            self.fail_next_tags.remove(tag)
+            return f'<{tag} result="Error"/>'
         active_mode_str = "SDM (DSD)" if self.mode == "1" else "PCM"
         if tag == "Status":
             return (
@@ -160,6 +177,10 @@ class MockHQPlayerServer:
         if tag == "Volume":
             self.volume = float(root.attrib["value"])
             return '<Volume result="OK"/>'
+        if tag == "SetFilter":
+            self.filter_nx = root.attrib["value"]
+            self.filter_1x = root.attrib.get("value1x", self.filter_nx)
+            return '<SetFilter result="OK"/>'
         if tag == "MatrixSetProfile":
             self.matrix = root.attrib["value"]
             return '<MatrixSetProfile result="OK"/>'
@@ -205,6 +226,103 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         bad_client = HQPlayerClient("127.0.0.1", 1, timeout=0.5)
         with self.assertRaises(HQPlayerConnectionError):
             await bad_client.connect()
+
+    async def test_set_filters_single_command_and_no_cache_pollution_on_error(self) -> None:
+        await self.client.fetch_full_state()
+        self.server.commands.clear()
+
+        await self.client.set_filters(name_1x="IIR", name_nx="poly-sinc-gauss-long")
+        set_filter_cmds = [c for c in self.server.commands if c[0] == "SetFilter"]
+        self.assertEqual(len(set_filter_cmds), 1)
+        self.assertEqual(set_filter_cmds[0][1], {"value": "1", "value1x": "0"})
+        self.assertEqual(self.client._current_filter_1x_idx, "0")
+        self.assertEqual(self.client._current_filter_nx_idx, "1")
+
+        # Next SetFilter fails -> internal indices must remain unchanged
+        self.server.fail_next_tags.add("SetFilter")
+        with self.assertRaises(HQPlayerCommandError):
+            await self.client.set_filters(name_1x="poly-sinc-gauss-long")
+        self.assertEqual(self.client._current_filter_1x_idx, "0")
+        self.assertEqual(self.client._current_filter_nx_idx, "1")
+
+    async def test_setter_error_raises_command_error(self) -> None:
+        await self.client.fetch_full_state()
+        self.server.fail_next_tags.add("Volume")
+        with self.assertRaises(HQPlayerCommandError):
+            await self.client.set_volume(-5.0)
+
+    async def test_set_matrix_profile_escapes_xml(self) -> None:
+        name = 'Room & "A" <1>'
+        await self.client.set_matrix_profile(name)
+        self.assertEqual(self.server.matrix, name)
+
+    async def test_apply_status_metrics_clears_missing_metadata_and_detects_no_change(self) -> None:
+        base = HQPlayerState(
+            state="playing",
+            input_sample_rate="44100",
+            input_format="PCM",
+            input_bits="16bit",
+            output_sample_rate="768000",
+            output_format="PCM",
+            output_bits="32bit",
+            apod=0,
+            clips=0,
+        )
+        same_el = ET.fromstring(
+            '<Status state="2" active_rate="768000" active_mode="PCM" active_bits="32" apod="0" clips="0">'
+            '<metadata samplerate="44100" bits="16" sdm="0"/>'
+            "</Status>"
+        )
+        self.assertEqual(self.client.apply_status_metrics(same_el, base), base)
+
+        stopped_el = ET.fromstring('<Status state="1" apod="0" clips="0"/>')
+        stopped = self.client.apply_status_metrics(stopped_el, base)
+        self.assertEqual(stopped.state, "paused")
+        self.assertIsNone(stopped.input_sample_rate)
+        self.assertIsNone(stopped.input_format)
+        self.assertIsNone(stopped.input_bits)
+        self.assertIsNone(stopped.output_sample_rate)
+
+    async def test_subscribe_status_callbacks_on_disconnect_and_reconnect(self) -> None:
+        self.server.drop_after_subscribe = True
+        stop_event = asyncio.Event()
+        events: list[str] = []
+
+        async def on_connect() -> None:
+            events.append("connect")
+            if events.count("connect") >= 2:
+                stop_event.set()
+
+        async def on_disconnect() -> None:
+            events.append("disconnect")
+
+        async def on_status(_el: ET.Element) -> None:
+            pass
+
+        # Speed up reconnect backoff for test
+        orig_wait_for = asyncio.wait_for
+
+        async def fast_wait_for(aw, timeout=None):
+            if timeout == 5.0:
+                return await orig_wait_for(aw, timeout=0.05)
+            return await orig_wait_for(aw, timeout=timeout)
+
+        old_wait_for = api_mod.asyncio.wait_for
+        api_mod.asyncio.wait_for = fast_wait_for
+        try:
+            await asyncio.wait_for(
+                self.client.subscribe_status(
+                    on_status,
+                    stop_event,
+                    on_connect=on_connect,
+                    on_disconnect=on_disconnect,
+                ),
+                timeout=3.0,
+            )
+        finally:
+            api_mod.asyncio.wait_for = old_wait_for
+
+        self.assertEqual(events, ["connect", "disconnect", "connect"])
 
 
 if __name__ == "__main__":

@@ -26,9 +26,7 @@ from .api import HQPlayerClient, HQPlayerConnectionError
 from .const import (
     CONF_ALLOWED_FILTERS,
     CONF_ALLOWED_SHAPERS,
-    CONF_SCAN_INTERVAL,
     DEFAULT_PORT,
-    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
 
@@ -39,9 +37,6 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
         vol.Required(CONF_HOST): str,
         vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=65535)
-        ),
-        vol.Required(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(
-            vol.Coerce(int), vol.Range(min=2, max=3600)
         ),
     }
 )
@@ -89,7 +84,6 @@ class HQPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                     data={
                         CONF_HOST: host,
                         CONF_PORT: port,
-                        CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL],
                     },
                 )
 

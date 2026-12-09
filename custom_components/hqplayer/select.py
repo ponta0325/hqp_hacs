@@ -140,12 +140,14 @@ class HQPlayerSelect(HQPlayerEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Apply output_mode immediately; stage all other select changes for Apply."""
         if self.entity_description.key == "output_mode":
-            for key in ("filter_1x", "filter_nx", "shaper"):
-                self.coordinator.pending_changes.pop(key, None)
-            await self.coordinator.async_execute_command(
-                self.coordinator.client.set_output_mode(option),
+            ok = await self.coordinator.async_execute_command(
+                lambda: self.coordinator.client.set_output_mode(option),
                 verify=lambda s: s.output_mode == option,
             )
+            if ok:
+                for key in ("filter_1x", "filter_nx", "shaper"):
+                    self.coordinator.pending_changes.pop(key, None)
+                self.coordinator.async_update_listeners()
             return
         self.coordinator.stage_change(self.entity_description.key, option)
 

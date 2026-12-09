@@ -6,8 +6,7 @@
         "description": "Enter the host and TCP Control API port (default 4321) of your HQPlayer instance.",
         "data": {
           "host": "Host",
-          "port": "Port",
-          "scan_interval": "Polling interval (seconds)"
+          "port": "Port"
         }
       }
     },

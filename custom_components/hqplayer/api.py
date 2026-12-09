@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 import logging
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import quoteattr
 
 from .const import DEFAULT_PORT, DEFAULT_TIMEOUT
 
@@ -25,6 +26,10 @@ class HQPlayerError(Exception):
 
 class HQPlayerConnectionError(HQPlayerError):
     """Raised when connection to HQPlayer fails or drops."""
+
+
+class HQPlayerCommandError(HQPlayerError):
+    """Raised when HQPlayer returns a non-OK command result."""
 
 
 @dataclass
@@ -122,7 +127,9 @@ class HQPlayerClient:
                 self._reader = None
                 self._writer = None
 
-    async def _send_command(self, xml_command: str) -> ET.Element:
+    async def _send_command(
+        self, xml_command: str, *, check_result: bool = False
+    ) -> ET.Element:
         """Send an XML command and read a single complete XML response element."""
         async with self._lock:
             payload = f'<?xml version="1.0" encoding="UTF-8"?>{xml_command}\n'.encode(
@@ -144,12 +151,17 @@ class HQPlayerClient:
                         self._read_xml_element(self._reader),
                         timeout=self.timeout,
                     )
-                    if resp.attrib.get("result") not in (None, "OK"):
+                    result = resp.attrib.get("result")
+                    if result not in (None, "OK"):
                         _LOGGER.warning(
                             "HQPlayer command %s returned: %s",
                             xml_command,
                             ET.tostring(resp, encoding="unicode"),
                         )
+                        if check_result:
+                            raise HQPlayerCommandError(
+                                f"HQPlayer command {xml_command} failed with result={result!r}"
+                            )
                     return resp
                 except (OSError, TimeoutError, EOFError, ET.ParseError) as err:
                     await self.disconnect()
@@ -327,17 +339,15 @@ class HQPlayerClient:
             if raw_state is not None
             else current.state
         )
-        input_sr = meta_attrs.get("samplerate") or current.input_sample_rate
+        input_sr = meta_attrs.get("samplerate")
         input_bits_raw = meta_attrs.get("bits")
-        input_bits = f"{input_bits_raw}bit" if input_bits_raw else current.input_bits
+        input_bits = f"{input_bits_raw}bit" if input_bits_raw else None
         sdm = meta_attrs.get("sdm")
-        input_fmt = (
-            "DSD" if sdm == "1" else ("PCM" if sdm == "0" else current.input_format)
-        )
-        output_sr = s_attrs.get("active_rate") or current.output_sample_rate
-        output_fmt = s_attrs.get("active_mode") or current.output_format
+        input_fmt = "DSD" if sdm == "1" else ("PCM" if sdm == "0" else None)
+        output_sr = s_attrs.get("active_rate")
+        output_fmt = s_attrs.get("active_mode")
         active_bits = s_attrs.get("active_bits")
-        output_bits = f"{active_bits}bit" if active_bits else current.output_bits
+        output_bits = f"{active_bits}bit" if active_bits else None
         apod = self._parse_int(s_attrs.get("apod"))
         clips = self._parse_int(s_attrs.get("clips"))
 
@@ -358,6 +368,9 @@ class HQPlayerClient:
         self,
         on_status: Callable[[ET.Element], Awaitable[None]],
         stop_event: asyncio.Event,
+        *,
+        on_connect: Callable[[], Awaitable[None]] | None = None,
+        on_disconnect: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Maintain a dedicated <Status subscribe="1"/> stream until stopped."""
         while not stop_event.is_set():
@@ -371,6 +384,8 @@ class HQPlayerClient:
                     b'<?xml version="1.0" encoding="UTF-8"?><Status subscribe="1"/>\n'
                 )
                 await asyncio.wait_for(writer.drain(), timeout=self.timeout)
+                if on_connect is not None:
+                    await on_connect()
                 while not stop_event.is_set():
                     elem = await self._read_xml_element(reader)
                     if elem.tag == "Status":
@@ -379,6 +394,8 @@ class HQPlayerClient:
                 raise
             except (OSError, TimeoutError, EOFError, ET.ParseError) as err:
                 _LOGGER.debug("Status subscription disconnected: %s", err)
+                if not stop_event.is_set() and on_disconnect is not None:
+                    await on_disconnect()
             finally:
                 if writer is not None:
                     try:
@@ -402,39 +419,6 @@ class HQPlayerClient:
         state_el = await self.get_state()
         matrix_current = await self.get_matrix_profile()
         vol_min, vol_max, vol_enabled = await self.get_volume_range()
-
-        return self._build_state(
-            status_el=status_el,
-            state_el=state_el,
-            filters_1x=current.filters_1x,
-            filters_nx=current.filters_nx,
-            shapers=current.shapers,
-            output_modes=current.output_modes,
-            sample_rates=current.sample_rates,
-            matrix_profiles=current.matrix_profiles,
-            matrix_current=matrix_current,
-            vol_min=vol_min,
-            vol_max=vol_max,
-            vol_enabled=vol_enabled,
-        )
-
-    def _build_state(
-        self,
-        *,
-        status_el: ET.Element,
-        state_el: ET.Element,
-        filters_1x: list[str],
-        filters_nx: list[str],
-        shapers: list[str],
-        output_modes: list[str],
-        sample_rates: list[str],
-        matrix_profiles: list[str],
-        matrix_current: str | None,
-        vol_min: float | None,
-        vol_max: float | None,
-        vol_enabled: bool,
-    ) -> HQPlayerState:
-        """Assemble HQPlayerState from XML elements and option lists."""
 
         return self._build_state(
             status_el=status_el,
@@ -578,42 +562,63 @@ class HQPlayerClient:
 
     async def set_volume(self, volume_db: float) -> None:
         """Set volume in dB."""
-        await self._send_command(f'<Volume value="{volume_db:.1f}"/>')
+        await self._send_command(
+            f'<Volume value="{volume_db:.1f}"/>', check_result=True
+        )
+
+    async def set_filters(
+        self, name_1x: str | None = None, name_nx: str | None = None
+    ) -> None:
+        """Set 1x and/or Nx filters in one <SetFilter/> command."""
+        if name_1x is None and name_nx is None:
+            return
+        idx_1x = (
+            self._filter_name_to_val.get(name_1x, name_1x)
+            if name_1x is not None
+            else self._current_filter_1x_idx
+        )
+        idx_nx = (
+            self._filter_name_to_val.get(name_nx, name_nx)
+            if name_nx is not None
+            else self._current_filter_nx_idx
+        )
+        if idx_1x is None:
+            idx_1x = idx_nx
+        if idx_nx is None:
+            idx_nx = idx_1x
+        await self._send_command(
+            f'<SetFilter value="{idx_nx}" value1x="{idx_1x}"/>',
+            check_result=True,
+        )
+        self._current_filter_1x_idx = idx_1x
+        self._current_filter_nx_idx = idx_nx
 
     async def set_filter_1x(self, name: str) -> None:
         """Set 1x filter independently (<SetFilter value="{nx}" value1x="{1x}"/>)."""
-        idx_1x = self._filter_name_to_val.get(name, name)
-        idx_nx = self._current_filter_nx_idx or idx_1x
-        self._current_filter_1x_idx = idx_1x
-        await self._send_command(
-            f'<SetFilter value="{idx_nx}" value1x="{idx_1x}"/>'
-        )
+        await self.set_filters(name_1x=name)
 
     async def set_filter_nx(self, name: str) -> None:
         """Set Nx filter independently (<SetFilter value="{nx}" value1x="{1x}"/>)."""
-        idx_nx = self._filter_name_to_val.get(name, name)
-        idx_1x = self._current_filter_1x_idx or idx_nx
-        self._current_filter_nx_idx = idx_nx
-        await self._send_command(
-            f'<SetFilter value="{idx_nx}" value1x="{idx_1x}"/>'
-        )
+        await self.set_filters(name_nx=name)
 
     async def set_shaper(self, name: str) -> None:
         """Set shaper / modulator by name (<SetShaping value="{index}"/>)."""
         val = self._shaper_name_to_val.get(name, name)
-        await self._send_command(f'<SetShaping value="{val}"/>')
+        await self._send_command(f'<SetShaping value="{val}"/>', check_result=True)
 
     async def set_output_mode(self, name: str) -> None:
         """Set output mode by name (maps to HQPlayer index)."""
         val = self._mode_name_to_val.get(name, name)
-        await self._send_command(f'<SetMode value="{val}"/>')
+        await self._send_command(f'<SetMode value="{val}"/>', check_result=True)
         self.invalidate_options_cache()
 
     async def set_sample_rate(self, name: str) -> None:
         """Set output sample rate by name (maps to HQPlayer value)."""
         val = self._rate_name_to_val.get(name, name)
-        await self._send_command(f'<SetRate value="{val}"/>')
+        await self._send_command(f'<SetRate value="{val}"/>', check_result=True)
 
     async def set_matrix_profile(self, name: str) -> None:
         """Set matrix profile (<MatrixSetProfile value="..."/>)."""
-        await self._send_command(f'<MatrixSetProfile value="{name}"/>')
+        await self._send_command(
+            f"<MatrixSetProfile value={quoteattr(name)}/>", check_result=True
+        )

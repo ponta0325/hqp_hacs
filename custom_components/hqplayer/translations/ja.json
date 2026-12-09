@@ -6,8 +6,7 @@
         "description": "HQPlayer のホスト（IP アドレス）と TCP Control API ポート（デフォルト 4321）を入力してください。",
         "data": {
           "host": "ホスト",
-          "port": "ポート",
-          "scan_interval": "更新間隔（秒）"
+          "port": "ポート"
         }
       }
     },

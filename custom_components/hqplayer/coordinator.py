@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
 import logging
 import xml.etree.ElementTree as ET
 
@@ -17,22 +16,28 @@ from .meter import HQPlayerMeterManager
 
 _LOGGER = logging.getLogger(__name__)
 
+_STATE_GETTERS: dict[str, Callable[[HQPlayerState], str | None]] = {
+    "filter_1x": lambda s: s.filter_1x,
+    "filter_nx": lambda s: s.filter_nx,
+    "shaper": lambda s: s.shaper,
+    "matrix_profile": lambda s: s.matrix_profile,
+}
+
 
 class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
-    """Coordinator that polls HQPlayer Control API."""
+    """Coordinator that manages HQPlayer Control API state and commands."""
 
     def __init__(
         self,
         hass: HomeAssistant,
         client: HQPlayerClient,
-        scan_interval: int,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=scan_interval),
+            update_interval=None,
         )
         self.client = client
         self.meter_manager = HQPlayerMeterManager(
@@ -44,6 +49,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         self.pending_changes: dict[str, str] = {}
         self._stop_event = asyncio.Event()
         self._sub_task: asyncio.Task[None] | None = None
+        self._sub_was_disconnected = False
 
     def start_subscription(self) -> None:
         """Start background <Status subscribe="1"/> listener for live metrics."""
@@ -51,7 +57,12 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             return
         self._stop_event.clear()
         self._sub_task = self.hass.async_create_background_task(
-            self.client.subscribe_status(self._handle_status_push, self._stop_event),
+            self.client.subscribe_status(
+                self._handle_status_push,
+                self._stop_event,
+                on_connect=self._handle_subscription_connect,
+                on_disconnect=self._handle_subscription_disconnect,
+            ),
             name=f"{DOMAIN}_status_subscription",
         )
 
@@ -66,11 +77,30 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
                 pass
             self._sub_task = None
 
+    async def _handle_subscription_disconnect(self) -> None:
+        """Mark entities unavailable when status subscription drops."""
+        self._sub_was_disconnected = True
+        self.client.invalidate_options_cache()
+        await self.client.disconnect()
+        if self.last_update_success:
+            self.last_update_success = False
+            self.async_update_listeners()
+
+    async def _handle_subscription_connect(self) -> None:
+        """Refresh full state when status subscription reconnects after a drop."""
+        if not self._sub_was_disconnected:
+            return
+        self.client.invalidate_options_cache()
+        await self.async_refresh()
+        self._sub_was_disconnected = not self.last_update_success
+
     async def _handle_status_push(self, status_el: ET.Element) -> None:
         """Update playback metrics (apod, clips, I/O rates) on <Status> push."""
-        if self.data is None:
+        if self.busy or self.data is None:
             return
         updated = self.client.apply_status_metrics(status_el, self.data)
+        if updated == self.data:
+            return
         self.async_set_updated_data(updated)
 
     @property
@@ -79,8 +109,16 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         return self._busy_count > 0
 
     def stage_change(self, key: str, option: str) -> None:
-        """Stage a select option change to be sent on Apply."""
-        self.pending_changes[key] = option
+        """Stage a select option change to be sent on Apply (unstage if reverting)."""
+        getter = _STATE_GETTERS.get(key)
+        if (
+            getter is not None
+            and self.data is not None
+            and getter(self.data) == option
+        ):
+            self.pending_changes.pop(key, None)
+        else:
+            self.pending_changes[key] = option
         self.async_update_listeners()
 
     async def async_apply_pending(self) -> None:
@@ -88,61 +126,62 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         if not self.pending_changes:
             return
         changes = dict(self.pending_changes)
-        order = ("output_mode", "filter_1x", "filter_nx", "shaper", "matrix_profile")
-        senders = {
-            "output_mode": self.client.set_output_mode,
-            "filter_1x": self.client.set_filter_1x,
-            "filter_nx": self.client.set_filter_nx,
-            "shaper": self.client.set_shaper,
-            "matrix_profile": self.client.set_matrix_profile,
-        }
-        getters = {
-            "output_mode": lambda s: s.output_mode,
-            "filter_1x": lambda s: s.filter_1x,
-            "filter_nx": lambda s: s.filter_nx,
-            "shaper": lambda s: s.shaper,
-            "matrix_profile": lambda s: s.matrix_profile,
-        }
 
         async def _send_all() -> None:
-            for key in order:
-                if key in changes:
-                    await senders[key](changes[key])
+            if "filter_1x" in changes or "filter_nx" in changes:
+                await self.client.set_filters(
+                    name_1x=changes.get("filter_1x"),
+                    name_nx=changes.get("filter_nx"),
+                )
+            if "shaper" in changes:
+                await self.client.set_shaper(changes["shaper"])
+            if "matrix_profile" in changes:
+                await self.client.set_matrix_profile(changes["matrix_profile"])
 
         def _verify_all(state: HQPlayerState) -> bool:
-            return all(getters[k](state) == v for k, v in changes.items())
+            return all(_STATE_GETTERS[k](state) == v for k, v in changes.items())
 
         try:
-            await self.async_execute_command(_send_all(), verify=_verify_all)
+            await self.async_execute_command(_send_all, verify=_verify_all)
         finally:
-            for k in changes:
-                if self.pending_changes.get(k) == changes[k]:
-                    self.pending_changes.pop(k, None)
+            if self.data is not None:
+                for k, v in changes.items():
+                    if (
+                        _STATE_GETTERS[k](self.data) == v
+                        and self.pending_changes.get(k) == v
+                    ):
+                        self.pending_changes.pop(k, None)
             self.async_update_listeners()
 
     async def async_execute_command(
         self,
-        action: Awaitable[None],
+        action: Callable[[], Awaitable[None]],
         verify: Callable[[HQPlayerState], bool] | None = None,
         timeout: float = 10.0,
-    ) -> None:
+    ) -> bool:
         """Execute a command and poll every 500ms until status matches (or timeout)."""
         self._busy_count += 1
         self.async_update_listeners()
         try:
             async with self._cmd_lock:
-                await action
+                await action()
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + timeout
                 while True:
                     await asyncio.sleep(0.5)
-                    await self.async_request_refresh()
+                    await self.async_refresh()
+                    if not self.last_update_success:
+                        return False
                     if verify is None or (
                         self.data is not None and verify(self.data)
                     ):
-                        break
+                        return True
                     if loop.time() >= deadline:
-                        break
+                        _LOGGER.warning(
+                            "Timed out waiting for HQPlayer state verification after %.1fs",
+                            timeout,
+                        )
+                        return False
         finally:
             self._busy_count -= 1
             self.async_update_listeners()

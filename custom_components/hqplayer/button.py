@@ -46,8 +46,9 @@ class HQPlayerRefreshButton(HQPlayerEntity, ButtonEntity):
         return super().available and not self.coordinator.busy
 
     async def async_press(self) -> None:
-        """Trigger a manual coordinator refresh."""
-        await self.coordinator.async_request_refresh()
+        """Trigger a manual coordinator refresh including dynamic option lists."""
+        self.coordinator.client.invalidate_options_cache()
+        await self.coordinator.async_refresh()
 
 
 class HQPlayerApplyButton(HQPlayerEntity, ButtonEntity):

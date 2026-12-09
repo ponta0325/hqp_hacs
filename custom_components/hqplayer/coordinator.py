@@ -12,7 +12,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HQPlayerClient, HQPlayerConnectionError, HQPlayerState
-from .const import DOMAIN
+from .const import DEFAULT_METER_PORT_OFFSET, DOMAIN
+from .meter import HQPlayerMeterManager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +35,10 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             update_interval=timedelta(seconds=scan_interval),
         )
         self.client = client
+        self.meter_manager = HQPlayerMeterManager(
+            host=client.host,
+            port=client.port + DEFAULT_METER_PORT_OFFSET,
+        )
         self._busy_count = 0
         self._cmd_lock = asyncio.Lock()
         self.pending_changes: dict[str, str] = {}

@@ -9,6 +9,8 @@ from homeassistant.core import HomeAssistant
 from .api import HQPlayerClient
 from .const import CONF_SCAN_INTERVAL, DEFAULT_PORT, DEFAULT_SCAN_INTERVAL, DOMAIN, PLATFORMS
 from .coordinator import HQPlayerDataUpdateCoordinator
+from .frontend import HQPlayerFrontendRegistration
+from .websocket import async_register_websocket_commands
 
 type HQPlayerConfigEntry = ConfigEntry[HQPlayerDataUpdateCoordinator]
 
@@ -27,6 +29,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HQPlayerConfigEntry) -> 
 
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    async_register_websocket_commands(hass)
+    await HQPlayerFrontendRegistration(hass, DOMAIN).async_register()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -43,5 +47,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: HQPlayerConfigEntry) ->
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         await entry.runtime_data.stop_subscription()
+        await entry.runtime_data.meter_manager.async_stop()
         await entry.runtime_data.client.disconnect()
+        remaining = [
+            e
+            for e in hass.config_entries.async_entries(DOMAIN)
+            if e.entry_id != entry.entry_id and getattr(e, "runtime_data", None) is not None
+        ]
+        if not remaining:
+            await HQPlayerFrontendRegistration(hass, DOMAIN).async_unregister()
     return unload_ok

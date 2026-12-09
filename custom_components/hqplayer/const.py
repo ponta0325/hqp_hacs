@@ -5,6 +5,7 @@ from homeassistant.const import Platform
 DOMAIN = "hqplayer"
 
 DEFAULT_PORT = 4321
+DEFAULT_METER_PORT_OFFSET = 1
 DEFAULT_SCAN_INTERVAL = 10  # seconds
 DEFAULT_TIMEOUT = 5.0  # seconds
 

@@ -3,6 +3,8 @@
   "name": "HQPlayer",
   "codeowners": [],
   "config_flow": true,
+  "dependencies": ["http", "websocket_api"],
+  "after_dependencies": ["frontend", "lovelace"],
   "documentation": "https://github.com/example/hqp_hacs",
   "integration_type": "device",
   "iot_class": "local_polling",

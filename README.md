@@ -7,6 +7,7 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPlaye
 ## Features
 - **Dynamic option discovery**: Filters (1x / Nx), Shaper/Modulator, Output Mode (PCM / SDM), Sample Rate, and Matrix Profiles are fetched dynamically from HQPlayer.
 - **Automatic sync**: `SelectEntity` options and current selections automatically track changes made externally or when switching output modes / reconnecting.
+- **Real-time Spectrogram & L/R Level Meter**: Custom Lovelace card (`custom:hqplayer-spectrogram-card`) streaming FFT spectrum and Peak/RMS levels on demand from HQPlayer TCP port 4322 (`control_port + 1`) via Home Assistant WebSocket API.
 - **Entities**:
   - `select`: Filter 1x, Filter Nx, Shaper / Modulator, Output Mode, Sample Rate, Matrix Profile
   - `number`: Volume (dB)
@@ -17,6 +18,22 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPlaye
 1. Add this repository as a custom repository in HACS (Category: **Integration**).
 2. Install **HQPlayer** and restart Home Assistant.
 3. Go to **Settings -> Devices & Services -> Add Integration -> HQPlayer** and enter your HQPlayer host and port (`4321`).
+
+## Spectrogram & Level Meter Card
+The integration automatically serves `/hqplayer_files/hqplayer-spectrogram-card.js` and registers it as a Lovelace module resource (in Storage mode). For YAML-mode dashboards, `add_extra_js_url` is used automatically.
+
+Add the card to any dashboard:
+```yaml
+type: custom:hqplayer-spectrogram-card
+title: HQPlayer Spectrum
+scale: auto        # auto (log <= 48kHz, linear > 48kHz), log, or linear
+fps: 15            # 1..30
+bins: 192          # 32..512
+min_db: -120
+max_db: 0
+height: 180
+show_levels: true  # Show L/R Peak & RMS level meters
+```
 
 ## Dashboard Card Generator
 To generate a Lovelace dashboard card with your actual entity IDs automatically filled in, paste the following snippet into Home Assistant **Developer Tools -> Template**, then copy the generated YAML into a **Manual** dashboard card:
@@ -164,4 +181,8 @@ cards:
             opacity: 0.4;
           {{ '{% endif %}' }}
         }
+  - type: custom:hqplayer-spectrogram-card
+    title: Spectrum & Levels
+    scale: auto
+    show_levels: true
 ```

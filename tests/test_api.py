@@ -21,6 +21,7 @@ sys.modules["hqplayer"] = pkg
 const_mod = types.ModuleType("hqplayer.const")
 const_mod.DEFAULT_PORT = 4321
 const_mod.DEFAULT_TIMEOUT = 2.0
+const_mod.DEFAULT_CONFIG_PROFILE = "[default]"
 sys.modules["hqplayer.const"] = const_mod
 
 spec = importlib.util.spec_from_file_location("hqplayer.api", PKG_PATH / "api.py")
@@ -48,6 +49,7 @@ class MockHQPlayerServer:
         self.rate = "768000"
         self.matrix = "LANDER"
         self.junk_filter = "3"
+        self.config_profile = ""
         self.commands: list[tuple[str, dict[str, str]]] = []
         self.fail_next_tags: set[str] = set()
         self.drop_after_subscribe: bool = False
@@ -158,6 +160,13 @@ class MockHQPlayerServer:
                 '<RatesItem name="768000" value="768000"/>'
                 "</GetRates>"
             )
+        if tag == "ConfigurationList":
+            return (
+                f'<ConfigurationList active="{self.config_profile}" result="OK">'
+                '<ConfigurationItem name="ADI-2"/>'
+                '<ConfigurationItem name="DR70"/>'
+                "</ConfigurationList>"
+            )
         if tag == "GetJunkFilters":
             return (
                 "<GetJunkFilters>"
@@ -224,6 +233,8 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.matrix_profile, "LANDER")
         self.assertEqual(state.junk_filters, ["none", "18k lp", "20k lp"])
         self.assertEqual(state.junk_filter, "20k lp")
+        self.assertEqual(state.config_profiles, ["[default]", "ADI-2", "DR70"])
+        self.assertEqual(state.config_profile, "[default]")
         self.assertEqual(state.active_filter, "poly-sinc-gauss-long")
         self.assertEqual(state.active_shaper, "LNS15")
 

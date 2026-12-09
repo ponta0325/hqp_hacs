@@ -35,6 +35,14 @@
             "data": {
               "allowed_shapers": "Displayed modulators"
             }
+          },
+          "web_section": {
+            "name": "Web UI (Port 8088 Configuration Profiles)",
+            "data": {
+              "web_port": "Web UI Port",
+              "web_username": "Username",
+              "web_password": "Password"
+            }
           }
         }
       }

@@ -35,6 +35,14 @@
             "data": {
               "allowed_shapers": "表示するモジュレーター"
             }
+          },
+          "web_section": {
+            "name": "Web UI（ポート 8088 設定プロファイル切替）",
+            "data": {
+              "web_port": "Web UI ポート",
+              "web_username": "ユーザー名",
+              "web_password": "パスワード"
+            }
           }
         }
       }

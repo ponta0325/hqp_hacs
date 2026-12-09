@@ -9,7 +9,7 @@ import logging
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
-from .const import DEFAULT_PORT, DEFAULT_TIMEOUT
+from .const import DEFAULT_CONFIG_PROFILE, DEFAULT_PORT, DEFAULT_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ class HQPlayerState:
     sample_rate: str | None = None
     matrix_profile: str | None = None
     junk_filter: str | None = None
+    config_profile: str | None = None
     input_sample_rate: str | None = None
     output_sample_rate: str | None = None
     input_format: str | None = None
@@ -66,6 +67,7 @@ class HQPlayerState:
     sample_rates: list[str] = field(default_factory=list)
     matrix_profiles: list[str] = field(default_factory=list)
     junk_filters: list[str] = field(default_factory=list)
+    config_profiles: list[str] = field(default_factory=list)
 
 
 class HQPlayerClient:
@@ -335,6 +337,24 @@ class HQPlayerClient:
         self._junk_filter_val_to_name = v2n
         return names
 
+    async def get_configuration_list(self) -> tuple[list[str], str | None]:
+        """Fetch configuration profiles and active profile (<ConfigurationList/>)."""
+        try:
+            resp = await self._send_command("<ConfigurationList/>", check_result=True)
+        except HQPlayerError:
+            return [], None
+        active_raw = resp.attrib.get("active", "")
+        active_name = DEFAULT_CONFIG_PROFILE if active_raw == "" else active_raw
+        items = [
+            child.attrib["name"]
+            for child in resp.findall("ConfigurationItem")
+            if child.attrib.get("name")
+        ]
+        profiles = list(dict.fromkeys([DEFAULT_CONFIG_PROFILE, *items]))
+        if active_name not in profiles:
+            profiles.append(active_name)
+        return profiles, active_name
+
     async def get_volume_range(self) -> tuple[float | None, float | None, bool]:
         """Fetch volume range and enabled flag (<VolumeRange/>)."""
         resp = await self._send_command("<VolumeRange/>")
@@ -451,6 +471,7 @@ class HQPlayerClient:
         status_el = await self.get_status()
         state_el = await self.get_state()
         matrix_current = await self.get_matrix_profile()
+        config_profiles, config_profile = await self.get_configuration_list()
         vol_min, vol_max, vol_enabled = await self.get_volume_range()
 
         return self._build_state(
@@ -464,6 +485,8 @@ class HQPlayerClient:
             matrix_profiles=current.matrix_profiles,
             matrix_current=matrix_current,
             junk_filters=current.junk_filters,
+            config_profiles=config_profiles or current.config_profiles,
+            config_profile=config_profile,
             vol_min=vol_min,
             vol_max=vol_max,
             vol_enabled=vol_enabled,
@@ -480,6 +503,7 @@ class HQPlayerClient:
         matrix_profiles = await self.get_matrix_profiles()
         matrix_current = await self.get_matrix_profile()
         junk_filters = await self.get_junk_filters()
+        config_profiles, config_profile = await self.get_configuration_list()
         vol_min, vol_max, vol_enabled = await self.get_volume_range()
         self._options_loaded = True
 
@@ -494,6 +518,8 @@ class HQPlayerClient:
             matrix_profiles=matrix_profiles,
             matrix_current=matrix_current,
             junk_filters=junk_filters,
+            config_profiles=config_profiles,
+            config_profile=config_profile,
             vol_min=vol_min,
             vol_max=vol_max,
             vol_enabled=vol_enabled,
@@ -512,6 +538,8 @@ class HQPlayerClient:
         matrix_profiles: list[str],
         matrix_current: str | None,
         junk_filters: list[str],
+        config_profiles: list[str],
+        config_profile: str | None,
         vol_min: float | None,
         vol_max: float | None,
         vol_enabled: bool,
@@ -587,6 +615,7 @@ class HQPlayerClient:
                 if junk_val is not None
                 else None
             ),
+            config_profile=config_profile,
             input_sample_rate=input_sr,
             output_sample_rate=output_sr,
             input_format=input_fmt,
@@ -604,6 +633,7 @@ class HQPlayerClient:
             sample_rates=sample_rates,
             matrix_profiles=matrix_profiles,
             junk_filters=junk_filters,
+            config_profiles=config_profiles,
         )
 
     async def set_volume(self, volume_db: float) -> None:

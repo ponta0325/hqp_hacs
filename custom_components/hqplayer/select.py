@@ -76,6 +76,15 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
     ),
 )
 
+CONFIG_PROFILE_DESCRIPTION = HQPlayerSelectDescription(
+    key="config_profile",
+    name="Configuration Profile",
+    icon="mdi:cog-outline",
+    options_fn=lambda s: s.config_profiles,
+    current_fn=lambda s: s.config_profile,
+    select_fn=lambda c, v: c.set_output_mode(v),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -84,9 +93,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up HQPlayer select entities."""
     coordinator = entry.runtime_data
+    descriptions: list[HQPlayerSelectDescription] = list(SELECT_DESCRIPTIONS)
+    if coordinator.web_client is not None and coordinator.web_client.configured:
+        descriptions.append(CONFIG_PROFILE_DESCRIPTION)
     async_add_entities(
         HQPlayerSelect(coordinator, entry.entry_id, description)
-        for description in SELECT_DESCRIPTIONS
+        for description in descriptions
     )
 
 
@@ -146,7 +158,10 @@ class HQPlayerSelect(HQPlayerEntity, SelectEntity):
         return None
 
     async def async_select_option(self, option: str) -> None:
-        """Apply output_mode immediately; stage all other select changes for Apply."""
+        """Apply output_mode / config_profile immediately; stage others for Apply."""
+        if self.entity_description.key == "config_profile":
+            await self.coordinator.async_load_config_profile(option)
+            return
         if self.entity_description.key == "output_mode":
             ok = await self.coordinator.async_execute_command(
                 lambda: self.coordinator.client.set_output_mode(option),

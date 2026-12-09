@@ -20,13 +20,20 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .api import HQPlayerClient, HQPlayerConnectionError
 from .const import (
     CONF_ALLOWED_FILTERS,
     CONF_ALLOWED_SHAPERS,
+    CONF_WEB_PASSWORD,
+    CONF_WEB_PORT,
+    CONF_WEB_USERNAME,
     DEFAULT_PORT,
+    DEFAULT_WEB_PORT,
     DOMAIN,
 )
 
@@ -109,6 +116,15 @@ class HQPlayerOptionsFlow(OptionsFlow):
                 CONF_ALLOWED_SHAPERS: user_input.get("shapers_section", {}).get(
                     CONF_ALLOWED_SHAPERS, []
                 ),
+                CONF_WEB_PORT: user_input.get("web_section", {}).get(
+                    CONF_WEB_PORT, DEFAULT_WEB_PORT
+                ),
+                CONF_WEB_USERNAME: user_input.get("web_section", {})
+                .get(CONF_WEB_USERNAME, "")
+                .strip(),
+                CONF_WEB_PASSWORD: user_input.get("web_section", {}).get(
+                    CONF_WEB_PASSWORD, ""
+                ),
             }
             return self.async_create_entry(title="", data=flat_data)
 
@@ -123,6 +139,15 @@ class HQPlayerOptionsFlow(OptionsFlow):
         )
         current_shapers: list[str] = list(
             self.config_entry.options.get(CONF_ALLOWED_SHAPERS, [])
+        )
+        current_web_port: int = int(
+            self.config_entry.options.get(CONF_WEB_PORT, DEFAULT_WEB_PORT)
+        )
+        current_web_user: str = str(
+            self.config_entry.options.get(CONF_WEB_USERNAME, "")
+        )
+        current_web_pass: str = str(
+            self.config_entry.options.get(CONF_WEB_PASSWORD, "")
         )
 
         filter_options = list(dict.fromkeys([*all_filters, *current_filters]))
@@ -160,6 +185,27 @@ class HQPlayerOptionsFlow(OptionsFlow):
                                     mode=SelectSelectorMode.LIST,
                                 )
                             )
+                        }
+                    ),
+                    {"collapsed": True},
+                ),
+                vol.Required("web_section"): section(
+                    vol.Schema(
+                        {
+                            vol.Optional(
+                                CONF_WEB_PORT,
+                                default=current_web_port,
+                            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+                            vol.Optional(
+                                CONF_WEB_USERNAME,
+                                default=current_web_user,
+                            ): str,
+                            vol.Optional(
+                                CONF_WEB_PASSWORD,
+                                default=current_web_pass,
+                            ): TextSelector(
+                                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                            ),
                         }
                     ),
                     {"collapsed": True},

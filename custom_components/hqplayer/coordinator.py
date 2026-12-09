@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import HQPlayerClient, HQPlayerConnectionError, HQPlayerState
 from .const import DEFAULT_METER_PORT_OFFSET, DOMAIN
 from .meter import HQPlayerMeterManager
+from .web_api import HQPlayerWebClient, HQPlayerWebError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         self,
         hass: HomeAssistant,
         client: HQPlayerClient,
+        web_client: HQPlayerWebClient | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -41,6 +43,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             update_interval=None,
         )
         self.client = client
+        self.web_client = web_client
         self.meter_manager = HQPlayerMeterManager(
             host=client.host,
             port=client.port + DEFAULT_METER_PORT_OFFSET,
@@ -155,6 +158,26 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
                     ):
                         self.pending_changes.pop(k, None)
             self.async_update_listeners()
+
+    async def async_load_config_profile(self, profile_name: str) -> bool:
+        """Load an HQPlayer configuration profile via Port 8088 and refresh state."""
+        if self.web_client is None or not self.web_client.configured:
+            raise HQPlayerWebError("HQPlayer Web UI credentials are not configured")
+
+        async def _load_and_invalidate() -> None:
+            assert self.web_client is not None
+            await self.web_client.load_profile(profile_name)
+            self.client.invalidate_options_cache()
+
+        ok = await self.async_execute_command(
+            _load_and_invalidate,
+            verify=lambda s: s.config_profile == profile_name,
+            timeout=15.0,
+        )
+        if ok:
+            self.pending_changes.clear()
+            self.async_update_listeners()
+        return ok
 
     async def async_execute_command(
         self,

@@ -5,11 +5,21 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HQPlayerClient
-from .const import DEFAULT_PORT, DOMAIN, PLATFORMS
+from .const import (
+    CONF_WEB_PASSWORD,
+    CONF_WEB_PORT,
+    CONF_WEB_USERNAME,
+    DEFAULT_PORT,
+    DEFAULT_WEB_PORT,
+    DOMAIN,
+    PLATFORMS,
+)
 from .coordinator import HQPlayerDataUpdateCoordinator
 from .frontend import HQPlayerFrontendRegistration
+from .web_api import HQPlayerWebClient
 from .websocket import async_register_websocket_commands
 
 type HQPlayerConfigEntry = ConfigEntry[HQPlayerDataUpdateCoordinator]
@@ -19,9 +29,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: HQPlayerConfigEntry) -> 
     """Set up HQPlayer from a config entry."""
     host = entry.data[CONF_HOST]
     port = entry.data.get(CONF_PORT, DEFAULT_PORT)
+    web_port = entry.options.get(CONF_WEB_PORT, DEFAULT_WEB_PORT)
+    web_username = entry.options.get(CONF_WEB_USERNAME, "")
+    web_password = entry.options.get(CONF_WEB_PASSWORD, "")
 
     client = HQPlayerClient(host=host, port=port)
-    coordinator = HQPlayerDataUpdateCoordinator(hass, client)
+    web_client = (
+        HQPlayerWebClient(
+            host=host,
+            port=web_port,
+            username=web_username,
+            password=web_password,
+            session=async_get_clientsession(hass),
+        )
+        if web_username
+        else None
+    )
+    coordinator = HQPlayerDataUpdateCoordinator(hass, client, web_client=web_client)
 
     await coordinator.async_config_entry_first_refresh()
     coordinator.start_subscription()

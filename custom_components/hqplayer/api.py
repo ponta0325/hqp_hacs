@@ -326,11 +326,11 @@ class HQPlayerClient:
         v2n: dict[str, str] = {}
         for child in resp.findall(".//JunkFiltersItem"):
             name = child.attrib.get("name")
-            val = child.attrib.get("value")
-            if name and val is not None:
+            idx = child.attrib.get("index")
+            if name and idx is not None:
                 names.append(name)
-                n2v[name] = val
-                v2n[val] = name
+                n2v[name] = idx
+                v2n[idx] = name
         self._junk_filter_name_to_val = n2v
         self._junk_filter_val_to_name = v2n
         return names

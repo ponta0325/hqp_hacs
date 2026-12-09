@@ -47,7 +47,7 @@ class MockHQPlayerServer:
         self.shaper = "10"
         self.rate = "768000"
         self.matrix = "LANDER"
-        self.junk_filter = "1"
+        self.junk_filter = "3"
         self.commands: list[tuple[str, dict[str, str]]] = []
         self.fail_next_tags: set[str] = set()
         self.drop_after_subscribe: bool = False
@@ -237,7 +237,7 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state2.output_mode, "SDM (DSD)")
         self.assertEqual(state2.matrix_profile, "DX1")
         self.assertEqual(state2.junk_filter, "18k lp")
-        self.assertEqual(self.server.junk_filter, "8")
+        self.assertEqual(self.server.junk_filter, "1")
         self.assertEqual(state2.volume, -6.5)
         self.assertEqual(state2.shapers, ["ASDM7EC-super", "ASDM5EC"])
         self.assertEqual(state2.sample_rates, ["Auto", "11289600", "22579200"])

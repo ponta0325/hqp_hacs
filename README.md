@@ -20,7 +20,7 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPlaye
 3. Go to **Settings -> Devices & Services -> Add Integration -> HQPlayer** and enter your HQPlayer host and port (`4321`).
 
 ## Spectrogram & Level Meter Card
-The integration automatically serves `/hqplayer_files/hqplayer-spectrogram-card.js` and registers it as a Lovelace module resource (in Storage mode). For YAML-mode dashboards, `add_extra_js_url` is used automatically.
+The integration automatically serves `/hqplayer_files/hqplayer-spectrogram-card.js` and loads it via `add_extra_js_url` (compatible with both Storage and YAML dashboards). After installing or updating, restart Home Assistant and perform a browser hard reload (cache clear).
 
 Add the card to any dashboard:
 ```yaml

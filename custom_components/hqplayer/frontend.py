@@ -5,98 +5,62 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
 
 URL_BASE = "/hqplayer_files"
 JS_FILENAME = "hqplayer-spectrogram-card.js"
+_DATA_KEY = "hqplayer_frontend"
 
 
 class HQPlayerFrontendRegistration:
-    """Register static path and Lovelace resource for HQPlayer Spectrogram card."""
+    """Register static path and frontend JS module for HQPlayer Spectrogram card."""
 
     def __init__(self, hass: HomeAssistant, domain: str) -> None:
         """Initialize registration helper."""
         self.hass = hass
-        integration = hass.data.get("integrations", {}).get(domain)
-        self._version = getattr(integration, "version", "0.1.0")
+        self._domain = domain
 
     async def async_register(self) -> None:
-        """Register static path and Lovelace resource."""
+        """Register static path and load JS module via add_extra_js_url."""
         www_dir = Path(__file__).parent / "www"
         js_file = www_dir / JS_FILENAME
-        if not await self.hass.async_add_executor_job(js_file.is_file):
+
+        def _stat_js() -> int | None:
+            if not js_file.is_file():
+                return None
+            return int(js_file.stat().st_mtime)
+
+        mtime = await self.hass.async_add_executor_job(_stat_js)
+        if mtime is None:
             _LOGGER.error("HQPlayer spectrogram JS not found at %s", js_file)
             return
 
-        if not self.hass.data.setdefault("hqplayer_frontend", {}).get(
-            "static_registered"
-        ):
+        state = self.hass.data.setdefault(_DATA_KEY, {})
+        if not state.get("static_registered"):
             await self.hass.http.async_register_static_paths(
                 [StaticPathConfig(URL_BASE, str(www_dir), cache_headers=False)]
             )
-            self.hass.data["hqplayer_frontend"]["static_registered"] = True
+            state["static_registered"] = True
 
-        await self._async_register_resource()
+        js_url = f"{URL_BASE}/{JS_FILENAME}?v={mtime}"
+        prev_url = state.get("js_url")
+        if prev_url and prev_url != js_url:
+            remove_extra_js_url(self.hass, prev_url)
 
-    def _get_storage_mode_resources(self):
-        """Return Lovelace resources collection if running in storage mode."""
-        lovelace_data = self.hass.data.get(LOVELACE_DATA)
-        if lovelace_data is None:
-            return None
-        mode = (
-            lovelace_data.resource_mode
-            if hasattr(lovelace_data, "resource_mode")
-            else getattr(lovelace_data, "mode", None)
-        )
-        return lovelace_data.resources if mode == "storage" else None
-
-    async def _async_register_resource(self) -> None:
-        """Register JS module in Lovelace storage resources (or fallback extra_js_url)."""
-        js_url = f"{URL_BASE}/{JS_FILENAME}?v={self._version}"
-        resources = self._get_storage_mode_resources()
-        if resources is None:
+        if prev_url != js_url:
             add_extra_js_url(self.hass, js_url)
-            _LOGGER.debug("Registered HQPlayer extra JS URL (YAML mode): %s", js_url)
-            return
-
-        # Fix for Home Assistant 2026.x lazy-load issue (#165773)
-        if hasattr(resources, "loaded") and not resources.loaded:
-            await resources.async_load()
-            resources.loaded = True
-
-        base_url = f"{URL_BASE}/{JS_FILENAME}"
-        matched = [
-            res
-            for res in resources.async_items()
-            if res.get("url", "").startswith((base_url, f"/hqplayer/{JS_FILENAME}"))
-        ]
-        if not matched:
-            await resources.async_create_item({"res_type": "module", "url": js_url})
-            _LOGGER.info("Created HQPlayer Lovelace resource: %s", js_url)
-        else:
-            for res in matched:
-                if res.get("url") != js_url:
-                    await resources.async_update_item(
-                        res["id"], {"res_type": "module", "url": js_url}
-                    )
-                    _LOGGER.info("Updated HQPlayer Lovelace resource: %s", js_url)
+            state["js_url"] = js_url
+            _LOGGER.info("Registered HQPlayer frontend JS: %s", js_url)
 
     async def async_unregister(self) -> None:
-        """Remove Lovelace resource when last integration entry is unloaded."""
-        resources = self._get_storage_mode_resources()
-        if resources is None:
+        """Remove frontend JS URL when last integration entry is unloaded."""
+        state = self.hass.data.get(_DATA_KEY)
+        if not state:
             return
-
-        if hasattr(resources, "loaded") and not resources.loaded:
-            await resources.async_load()
-            resources.loaded = True
-
-        base_url = f"{URL_BASE}/{JS_FILENAME}"
-        for res in list(resources.async_items()):
-            if res.get("url", "").startswith((base_url, f"/hqplayer/{JS_FILENAME}")):
-                await resources.async_delete_item(res["id"])
+        js_url = state.pop("js_url", None)
+        if js_url:
+            remove_extra_js_url(self.hass, js_url)

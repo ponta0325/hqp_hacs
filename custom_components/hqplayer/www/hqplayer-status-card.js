@@ -30,6 +30,20 @@ function capitalize(str) {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+function parseSampleRateHz(rateStr) {
+  if (!isValidState(rateStr)) return null;
+  const m = String(rateStr)
+    .trim()
+    .match(/^([\d.]+)\s*(mhz|khz|hz)?$/i);
+  if (!m) return null;
+  const num = Number.parseFloat(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const unit = (m[2] || "hz").toLowerCase();
+  if (unit === "mhz") return num * 1_000_000;
+  if (unit === "khz") return num * 1_000;
+  return num;
+}
+
 class HQPlayerStatusCard extends HTMLElement {
   constructor() {
     super();
@@ -139,7 +153,7 @@ class HQPlayerStatusCard extends HTMLElement {
     }
     if (apodEl) {
       apodEl.textContent = String(apodNum);
-      apodEl.classList.toggle("warn-amber", apodNum > 0);
+      apodEl.classList.toggle("warn-amber", apodNum > 10);
     }
 
     // Input
@@ -149,9 +163,10 @@ class HQPlayerStatusCard extends HTMLElement {
         inEl.textContent = "Idle";
         inEl.classList.add("muted");
       } else {
-        const ratePart = isValidState(vals.inRate) ? ` ${vals.inRate}` : "";
+        const ratePart = isValidState(vals.inRate) ? vals.inRate : "";
         const bitsPart = isValidState(vals.inBits) ? `/${vals.inBits}` : "";
-        inEl.textContent = `${vals.inFmt}${ratePart}${bitsPart}`;
+        const secondLine = `${ratePart}${bitsPart}`;
+        inEl.textContent = secondLine ? `${vals.inFmt}\n${secondLine}` : vals.inFmt;
         inEl.classList.remove("muted");
       }
     }
@@ -163,14 +178,21 @@ class HQPlayerStatusCard extends HTMLElement {
         outEl.textContent = "—";
         outEl.classList.add("muted");
       } else {
-        const ratePart = isValidState(vals.outRate) ? ` ${vals.outRate}` : "";
+        const ratePart = isValidState(vals.outRate) ? vals.outRate : "";
         const bitsPart = isValidState(vals.outBits) ? `/${vals.outBits}` : "";
-        outEl.textContent = `${vals.outFmt}${ratePart}${bitsPart}`;
+        const secondLine = `${ratePart}${bitsPart}`;
+        outEl.textContent = secondLine ? `${vals.outFmt}\n${secondLine}` : vals.outFmt;
         outEl.classList.remove("muted");
       }
     }
 
     // Filter
+    const filterLblEl = this.shadowRoot.querySelector(".lbl-filter");
+    if (filterLblEl) {
+      const inHz = vals.inFmt === "PCM" ? parseSampleRateHz(vals.inRate) : null;
+      filterLblEl.textContent =
+        inHz !== null ? (inHz <= 48000 ? "Filter (1x)" : "Filter (Nx)") : "Filter";
+    }
     const filterVal = isValidState(vals.activeFilter)
       ? vals.activeFilter
       : isValidState(vals.fallbackFilter)
@@ -235,6 +257,10 @@ class HQPlayerStatusCard extends HTMLElement {
           color: var(--primary-text-color);
           line-height: 1.35;
           word-break: break-word;
+        }
+        .val-input,
+        .val-output {
+          white-space: pre-line;
         }
         .dsp-row {
           display: grid;
@@ -304,7 +330,7 @@ class HQPlayerStatusCard extends HTMLElement {
         </div>
         <div class="dsp-row">
           <div class="dsp-cell">
-            <span class="dsp-label">Filter</span>
+            <span class="dsp-label lbl-filter">Filter</span>
             <span class="dsp-val val-filter muted">—</span>
           </div>
           <div class="dsp-cell">

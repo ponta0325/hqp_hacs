@@ -399,11 +399,13 @@ class HQPlayerSpectrogramCard extends HTMLElement {
 
   _drawAxisOverlay() {
     const ov = this.shadowRoot.querySelector(".overlay");
+    const yAxis = this.shadowRoot.querySelector(".y-axis");
     if (!ov) return;
     const ctx = ov.getContext("2d");
     const w = ov.width;
     const h = ov.height;
     ctx.clearRect(0, 0, w, h);
+    if (yAxis) yAxis.innerHTML = "";
 
     const bw = this._lastBw;
     if (!bw || bw <= 0) return;
@@ -431,18 +433,12 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       }
     }
 
-    ctx.textBaseline = "middle";
-
-    // Draw top maximum frequency label explicitly
-    const maxLabel = `${formatFreq(bw)}Hz`;
-    ctx.font = "600 10px system-ui, -apple-system, sans-serif";
-    const maxTw = ctx.measureText(maxLabel).width;
-    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
-    ctx.fillRect(4, 2, maxTw + 6, 14);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
-    ctx.fillText(maxLabel, 7, 9);
-
-    ctx.font = "10px system-ui, -apple-system, sans-serif";
+    if (yAxis) {
+      const maxEl = document.createElement("span");
+      maxEl.className = "y-tick max";
+      maxEl.textContent = `${formatFreq(bw)}Hz`;
+      yAxis.appendChild(maxEl);
+    }
 
     for (const freq of ticks) {
       let normY = 0;
@@ -452,7 +448,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
         normY = freq / bw;
       }
       const y = Math.round((1 - normY) * (h - 1));
-      if (y < 24 || y > h - 10) continue;
+      if (y < 18 || y > h - 8) continue;
 
       // Subtle horizontal gridline
       ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
@@ -462,13 +458,13 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       ctx.lineTo(w, y + 0.5);
       ctx.stroke();
 
-      // Label background pill for readability
-      const label = formatFreq(freq);
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.fillRect(4, y - 7, tw + 6, 14);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
-      ctx.fillText(label, 7, y);
+      if (yAxis) {
+        const tickEl = document.createElement("span");
+        tickEl.className = "y-tick";
+        tickEl.style.top = `${y}px`;
+        tickEl.textContent = formatFreq(freq);
+        yAxis.appendChild(tickEl);
+      }
     }
   }
 
@@ -615,6 +611,33 @@ class HQPlayerSpectrogramCard extends HTMLElement {
         .scale-pill:hover {
           background: rgba(255, 255, 255, 0.08);
         }
+        .spec-row {
+          display: grid;
+          grid-template-columns: 44px 1fr;
+          gap: 6px;
+          align-items: stretch;
+        }
+        .y-axis {
+          position: relative;
+          height: ${this._config.height}px;
+          user-select: none;
+        }
+        .y-tick {
+          position: absolute;
+          right: 0;
+          font-size: 10px;
+          line-height: 1;
+          color: var(--secondary-text-color);
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+          transform: translateY(-50%);
+        }
+        .y-tick.max {
+          top: 2px;
+          transform: none;
+          font-weight: 600;
+          color: var(--primary-text-color);
+        }
         .canvas-wrap {
           position: relative;
           width: 100%;
@@ -726,9 +749,12 @@ class HQPlayerSpectrogramCard extends HTMLElement {
             <button class="scale-pill" type="button" title="Toggle frequency scale">AUTO</button>
           </div>
         </div>
-        <div class="canvas-wrap">
-          <canvas class="waterfall"></canvas>
-          <canvas class="overlay"></canvas>
+        <div class="spec-row">
+          <div class="y-axis"></div>
+          <div class="canvas-wrap">
+            <canvas class="waterfall"></canvas>
+            <canvas class="overlay"></canvas>
+          </div>
         </div>
         ${
           showLevels

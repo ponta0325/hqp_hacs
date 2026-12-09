@@ -35,8 +35,10 @@ height: 180
 show_levels: true  # Show L/R Peak & RMS level meters
 ```
 
-## Dashboard Card Generator
-To generate a Lovelace dashboard card with your actual entity IDs automatically filled in, paste the following snippet into Home Assistant **Developer Tools -> Template**, then copy the generated YAML into a **Manual** dashboard card:
+## Dashboard Template Generator (Controls + Spectrogram)
+To generate a complete Home Assistant **Sections** dashboard (`Controls` + `Spectrum & Levels` side-by-side on desktop/tablet, stacked on mobile) with your actual entity IDs automatically filled in:
+1. Paste the following snippet into Home Assistant **Developer Tools -> Template**.
+2. Copy the generated YAML and paste it into a dashboard's **Edit -> Raw configuration editor** (for example, after creating a new empty dashboard).
 
 ```jinja2
 {%- set ents = states | selectattr('attributes.friendly_name', 'defined') | map(attribute='entity_id') | list -%}
@@ -56,133 +58,164 @@ To generate a Lovelace dashboard card with your actual entity IDs automatically 
 {%- set matrix = ents | select('match', '^select\..*_matrix_profile$') | first | default('select.hqplayer_matrix_profile') -%}
 {%- set vol = ents | select('match', '^number\..*_volume$') | first | default('number.hqplayer_volume') -%}
 {%- set apply_btn = ents | select('match', '^button\..*_apply$') | first | default('button.hqplayer_apply') -%}
-type: vertical-stack
-title: HQPlayer
-cards:
-  - type: markdown
-    text_only: true
-    content: |-
-      {{ '{%- set st = states(\'' ~ p_state ~ '\') -%}' }}
-      {{ '{%- set in_fmt = states(\'' ~ in_fmt ~ '\') -%}' }}
-      {{ '{%- set in_rate = states(\'' ~ in_rate ~ '\') -%}' }}
-      {{ '{%- set in_bit = states(\'' ~ in_bit ~ '\') -%}' }}
-      {{ '{%- set out_fmt = states(\'' ~ out_fmt ~ '\') -%}' }}
-      {{ '{%- set out_rate = states(\'' ~ out_rate ~ '\') -%}' }}
-      {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
-      {{ '{%- set apod = states(\'' ~ apod ~ '\') | int(0) -%}' }}
-      {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
-      {{ '{%- set st_color = \'#66bb6a\' if st == \'playing\' else (\'#ffd54f\' if st == \'paused\' else \'#9e9e9e\') -%}' }}
-      {{ '{%- set in_str = \'Idle\' if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] else (in_fmt ~ \' \' ~ in_rate ~ \'/\' ~ in_bit) -%}' }}
-      {{ '{%- set out_str = out_fmt ~ \' \' ~ out_rate ~ \'/\' ~ out_bit -%}' }}
-      {{ '{%- set clips_str = \'<font color="#ff5252"><b>\' ~ clips ~ \'</b></font>\' if clips > 0 else clips -%}' }}
-      {{ '{%- set apod_str = \'<font color="#ffd54f"><b>\' ~ apod ~ \'</b></font>\' if apod > 0 else apod -%}' }}
-      | State | Limits / Apod | Input | Output |
-      | :--- | :--- | :--- | :--- |
-      | <font color="{{ '{{ st_color }}' }}"><b>{{ '{{ st | capitalize }}' }}</b></font> | {{ '{{ clips_str }}' }} / {{ '{{ apod_str }}' }} | {{ '{{ in_str }}' }} | {{ '{{ out_str }}' }} |
-  - type: tile
-    entity: {{ mode }}
-    name: Output Mode (Instant)
-    icon: mdi:swap-horizontal
-    hide_state: true
-    vertical: false
-    features_position: inline
-    features:
-      - type: select-options
-    card_mod:
-      style: |
-        ha-card {
-          {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-        }
-  - type: tile
-    entity: {{ f1x }}
-    name: Filter 1x
-    hide_state: true
-    vertical: false
-    features_position: inline
-    features:
-      - type: select-options
-    card_mod:
-      style: |
-        ha-card {
-          {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-        }
-  - type: tile
-    entity: {{ fnx }}
-    name: Filter Nx
-    hide_state: true
-    vertical: false
-    features_position: inline
-    features:
-      - type: select-options
-    card_mod:
-      style: |
-        ha-card {
-          {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-        }
-  - type: tile
-    entity: {{ shaper }}
-    name: Shaper / Modulator
-    hide_state: true
-    vertical: false
-    features_position: inline
-    features:
-      - type: select-options
-    card_mod:
-      style: |
-        ha-card {
-          {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-        }
-  - type: tile
-    entity: {{ matrix }}
-    name: Matrix
-    icon: mdi:equalizer
-    hide_state: true
-    vertical: false
-    features_position: inline
-    features:
-      - type: select-options
-    card_mod:
-      style: |
-        ha-card {
-          {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-        }
-  - type: conditional
-    conditions:
-      - condition: state
-        entity: {{ vol }}
-        attribute: enabled
-        state: true
-    card:
-      type: tile
-      entity: {{ vol }}
-      name: Volume
-      vertical: false
-      features_position: inline
-      features:
-        - type: numeric-input
-          style: slider
-  - type: tile
-    entity: {{ apply_btn }}
-    name: ""
-    hide_state: true
-    vertical: true
-    tap_action:
-      action: toggle
-    icon_tap_action:
-      action: none
-    features_position: bottom
-    card_mod:
-      style: |
-        ha-card {
-          {{ '{% if is_state_attr(config.entity, \'enabled\', true) %}' }}
-            background: rgba(33, 150, 243, 0.25) !important;
-            border-color: #2196f3 !important;
-          {{ '{% else %}' }}
-            opacity: 0.4;
-          {{ '{% endif %}' }}
-        }
-  - type: custom:hqplayer-spectrogram-card
-    title: Spectrum & Levels
-    scale: auto
-    show_levels: true
+views:
+  - title: HQPlayer
+    path: hqplayer
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Controls
+            icon: mdi:tune-vertical
+          - type: markdown
+            text_only: true
+            grid_options:
+              columns: full
+            content: |-
+              {{ '{%- set st = states(\'' ~ p_state ~ '\') -%}' }}
+              {{ '{%- set in_fmt = states(\'' ~ in_fmt ~ '\') -%}' }}
+              {{ '{%- set in_rate = states(\'' ~ in_rate ~ '\') -%}' }}
+              {{ '{%- set in_bit = states(\'' ~ in_bit ~ '\') -%}' }}
+              {{ '{%- set out_fmt = states(\'' ~ out_fmt ~ '\') -%}' }}
+              {{ '{%- set out_rate = states(\'' ~ out_rate ~ '\') -%}' }}
+              {{ '{%- set out_bit = states(\'' ~ out_bit ~ '\') -%}' }}
+              {{ '{%- set apod = states(\'' ~ apod ~ '\') | int(0) -%}' }}
+              {{ '{%- set clips = states(\'' ~ clips ~ '\') | int(0) -%}' }}
+              {{ '{%- set st_color = \'#66bb6a\' if st == \'playing\' else (\'#ffd54f\' if st == \'paused\' else \'#9e9e9e\') -%}' }}
+              {{ '{%- set in_str = \'Idle\' if in_fmt in [\'unknown\', \'unavailable\', \'none\', \'\'] else (in_fmt ~ \' \' ~ in_rate ~ \'/\' ~ in_bit) -%}' }}
+              {{ '{%- set out_str = out_fmt ~ \' \' ~ out_rate ~ \'/\' ~ out_bit -%}' }}
+              {{ '{%- set clips_str = \'<font color="#ff5252"><b>\' ~ clips ~ \'</b></font>\' if clips > 0 else clips -%}' }}
+              {{ '{%- set apod_str = \'<font color="#ffd54f"><b>\' ~ apod ~ \'</b></font>\' if apod > 0 else apod -%}' }}
+              | State | Limits / Apod | Input | Output |
+              | :--- | :--- | :--- | :--- |
+              | <font color="{{ '{{ st_color }}' }}"><b>{{ '{{ st | capitalize }}' }}</b></font> | {{ '{{ clips_str }}' }} / {{ '{{ apod_str }}' }} | {{ '{{ in_str }}' }} | {{ '{{ out_str }}' }} |
+          - type: tile
+            entity: {{ mode }}
+            name: Output Mode (Instant)
+            icon: mdi:swap-horizontal
+            hide_state: true
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+          - type: tile
+            entity: {{ f1x }}
+            name: Filter 1x
+            hide_state: true
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+            card_mod:
+              style: |
+                ha-card {
+                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
+                }
+          - type: tile
+            entity: {{ fnx }}
+            name: Filter Nx
+            hide_state: true
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+            card_mod:
+              style: |
+                ha-card {
+                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
+                }
+          - type: tile
+            entity: {{ shaper }}
+            name: Shaper / Modulator
+            hide_state: true
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+            card_mod:
+              style: |
+                ha-card {
+                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
+                }
+          - type: tile
+            entity: {{ matrix }}
+            name: Matrix
+            icon: mdi:equalizer
+            hide_state: true
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+            card_mod:
+              style: |
+                ha-card {
+                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
+                }
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: {{ vol }}
+                attribute: enabled
+                state: true
+            card:
+              type: tile
+              entity: {{ vol }}
+              name: Volume
+              vertical: false
+              features_position: inline
+              grid_options:
+                columns: full
+              features:
+                - type: numeric-input
+                  style: slider
+          - type: tile
+            entity: {{ apply_btn }}
+            name: ""
+            hide_state: true
+            vertical: true
+            tap_action:
+              action: toggle
+            icon_tap_action:
+              action: none
+            features_position: bottom
+            grid_options:
+              columns: full
+            card_mod:
+              style: |
+                ha-card {
+                  {{ '{% if is_state_attr(config.entity, \'enabled\', true) %}' }}
+                    background: rgba(33, 150, 243, 0.25) !important;
+                    border-color: #2196f3 !important;
+                  {{ '{% else %}' }}
+                    opacity: 0.4;
+                  {{ '{% endif %}' }}
+                }
+      - type: grid
+        cards:
+          - type: heading
+            heading: Spectrum & Levels
+            icon: mdi:waveform
+          - type: custom:hqplayer-spectrogram-card
+            title: HQPlayer Spectrum
+            scale: auto
+            fps: 15
+            bins: 192
+            min_db: -120
+            max_db: 0
+            height: 260
+            show_levels: true
+            grid_options:
+              columns: full
 ```

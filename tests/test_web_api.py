@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -196,6 +197,30 @@ class TestHQPlayerWebClient(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(HQPlayerWebAuthError):
             await client.load_profile("ADI-2")
+
+    async def test_timeout_raises_web_error(self) -> None:
+        class _SlowResp:
+            async def __aenter__(self):
+                await asyncio.sleep(0.5)
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                pass
+
+        class _SlowSession:
+            def request(self, _method, _url, **_kwargs):
+                return _SlowResp()
+
+        client = HQPlayerWebClient(
+            host="127.0.0.1",
+            port=8088,
+            username="hqplayer",
+            password="secret",
+            session=_SlowSession(),
+            timeout=0.05,
+        )
+        with self.assertRaises(HQPlayerWebError):
+            await client.get_profiles()
 
 
 if __name__ == "__main__":

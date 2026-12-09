@@ -362,6 +362,23 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(events, ["connect", "disconnect", "connect"])
 
+    async def test_skip_config_profiles_and_xml_size_limit(self) -> None:
+        state = await self.client.fetch_full_state(include_config_profiles=False)
+        self.assertEqual(state.config_profiles, [])
+        self.assertIsNone(state.config_profile)
+        self.server.commands.clear()
+        await self.client.fetch_light_state(state, include_config_profiles=False)
+        self.assertFalse(
+            any(cmd == "ConfigurationList" for cmd, _ in self.server.commands)
+        )
+
+        # Oversized XML stream triggers ValueError in _read_xml_element
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"<Status>" + b"A" * (api_mod._MAX_XML_BYTES + 16))
+        reader.feed_eof()
+        with self.assertRaises(ValueError):
+            await self.client._read_xml_element(reader)
+
 
 if __name__ == "__main__":
     unittest.main()

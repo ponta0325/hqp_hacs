@@ -223,6 +223,30 @@ class TestMeterParsing(unittest.TestCase):
         self.assertTrue(all(0 <= b <= 255 for b in log_q))
         self.assertGreater(max(log_q), 200)
 
+    def test_parse_sanitizes_nan_and_inf(self) -> None:
+        nan = float("nan")
+        inf = float("inf")
+        xlen = 17
+        re_ch0 = [0.0] * xlen
+        im_ch0 = [0.0] * xlen
+        re_ch0[3] = nan
+        im_ch0[3] = inf
+        header, payload = build_packet(
+            channels=1,
+            xform_length=xlen,
+            bandwidth=nan,
+            xform_gain=inf,
+            levels=[(nan, inf, -inf, nan)],
+            re_bins=[re_ch0],
+            im_bins=[im_ch0],
+        )
+        frame = parse_meter_packet(header, payload)
+        self.assertEqual(frame.bandwidth, 0.0)
+        self.assertEqual(frame.xform_gain, 1.0)
+        self.assertEqual(frame.levels[0].peak, -386.0)
+        self.assertEqual(frame.levels[0].rms, -386.0)
+        self.assertTrue(all(math.isfinite(v) for v in frame.spectrum_db))
+
 
 class TestMeterManager(unittest.IsolatedAsyncioTestCase):
     """Tests for HQPlayerMeterManager lifecycle, fan-out, and reconnection."""
@@ -293,6 +317,29 @@ class TestMeterManager(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(got[0].xform_length, 17)
 
             unsub()
+            await mgr.async_stop()
+        finally:
+            await server.stop()
+
+    async def test_rapid_resubscribe_race(self) -> None:
+        server = MockMeterServer()
+        await server.start()
+        try:
+            mgr = HQPlayerMeterManager("127.0.0.1", server.port, max_fps=0.0)
+            got: list = []
+            unsub1 = mgr.subscribe(got.append)
+            unsub1()
+            unsub2 = mgr.subscribe(got.append)
+
+            await asyncio.wait_for(server.connected_event.wait(), timeout=2.0)
+            header, payload = build_packet(channels=2, xform_length=17)
+            await server.send_packet(header, payload)
+            for _ in range(40):
+                if got:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertGreaterEqual(len(got), 1)
+            unsub2()
             await mgr.async_stop()
         finally:
             await server.stop()

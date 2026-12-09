@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import os
@@ -151,11 +152,15 @@ class HQPlayerWebClient:
         if data is not None:
             kwargs["data"] = data
 
+        async def _send_once(req_kwargs: dict[str, Any]) -> tuple[int, str, str]:
+            async with self._session.request(method, url, **req_kwargs) as resp:
+                body_text = await resp.text()
+                return resp.status, body_text, resp.headers.get("WWW-Authenticate", "")
+
         try:
-            async with self._session.request(method, url, **kwargs) as resp:
-                status = resp.status
-                body = await resp.text()
-                www_auth = resp.headers.get("WWW-Authenticate", "")
+            status, body, www_auth = await asyncio.wait_for(
+                _send_once(kwargs), timeout=self.timeout
+            )
         except Exception as err:
             raise HQPlayerWebError(
                 f"Failed to connect to HQPlayer Web UI at {url}: {err}"
@@ -181,9 +186,9 @@ class HQPlayerWebClient:
         retry_kwargs["headers"] = {"Authorization": auth_header}
 
         try:
-            async with self._session.request(method, url, **retry_kwargs) as resp2:
-                status2 = resp2.status
-                body2 = await resp2.text()
+            status2, body2, _ = await asyncio.wait_for(
+                _send_once(retry_kwargs), timeout=self.timeout
+            )
         except Exception as err:
             raise HQPlayerWebError(
                 f"Failed to connect to HQPlayer Web UI at {url}: {err}"

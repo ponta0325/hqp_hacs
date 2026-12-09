@@ -16,6 +16,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
@@ -36,6 +37,7 @@ from .const import (
     DEFAULT_WEB_PORT,
     DOMAIN,
 )
+from .web_api import HQPlayerWebAuthError, HQPlayerWebClient, HQPlayerWebError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -108,7 +110,31 @@ class HQPlayerOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the options."""
+        errors: dict[str, str] = {}
+        flat_data: dict[str, Any] | None = None
+
         if user_input is not None:
+            web_sec = user_input.get("web_section", {})
+            web_port = int(web_sec.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))
+            web_user = str(web_sec.get(CONF_WEB_USERNAME, "")).strip()
+            web_pass = str(web_sec.get(CONF_WEB_PASSWORD, ""))
+
+            if web_user:
+                host = self.config_entry.data[CONF_HOST]
+                web_client = HQPlayerWebClient(
+                    host=host,
+                    port=web_port,
+                    username=web_user,
+                    password=web_pass,
+                    session=async_get_clientsession(self.hass),
+                )
+                try:
+                    await web_client.get_profiles()
+                except HQPlayerWebAuthError:
+                    errors["base"] = "web_auth_failed"
+                except HQPlayerWebError:
+                    errors["base"] = "web_cannot_connect"
+
             flat_data = {
                 CONF_ALLOWED_FILTERS: user_input.get("filters_section", {}).get(
                     CONF_ALLOWED_FILTERS, []
@@ -116,17 +142,12 @@ class HQPlayerOptionsFlow(OptionsFlow):
                 CONF_ALLOWED_SHAPERS: user_input.get("shapers_section", {}).get(
                     CONF_ALLOWED_SHAPERS, []
                 ),
-                CONF_WEB_PORT: user_input.get("web_section", {}).get(
-                    CONF_WEB_PORT, DEFAULT_WEB_PORT
-                ),
-                CONF_WEB_USERNAME: user_input.get("web_section", {})
-                .get(CONF_WEB_USERNAME, "")
-                .strip(),
-                CONF_WEB_PASSWORD: user_input.get("web_section", {}).get(
-                    CONF_WEB_PASSWORD, ""
-                ),
+                CONF_WEB_PORT: web_port,
+                CONF_WEB_USERNAME: web_user,
+                CONF_WEB_PASSWORD: web_pass,
             }
-            return self.async_create_entry(title="", data=flat_data)
+            if not errors:
+                return self.async_create_entry(title="", data=flat_data)
 
         coordinator = getattr(self.config_entry, "runtime_data", None)
         data = coordinator.data if coordinator is not None else None
@@ -134,21 +155,12 @@ class HQPlayerOptionsFlow(OptionsFlow):
         all_filters: list[str] = list(data.filters_1x) if data is not None else []
         all_shapers: list[str] = list(data.shapers) if data is not None else []
 
-        current_filters: list[str] = list(
-            self.config_entry.options.get(CONF_ALLOWED_FILTERS, [])
-        )
-        current_shapers: list[str] = list(
-            self.config_entry.options.get(CONF_ALLOWED_SHAPERS, [])
-        )
-        current_web_port: int = int(
-            self.config_entry.options.get(CONF_WEB_PORT, DEFAULT_WEB_PORT)
-        )
-        current_web_user: str = str(
-            self.config_entry.options.get(CONF_WEB_USERNAME, "")
-        )
-        current_web_pass: str = str(
-            self.config_entry.options.get(CONF_WEB_PASSWORD, "")
-        )
+        source = flat_data if flat_data is not None else self.config_entry.options
+        current_filters: list[str] = list(source.get(CONF_ALLOWED_FILTERS, []))
+        current_shapers: list[str] = list(source.get(CONF_ALLOWED_SHAPERS, []))
+        current_web_port: int = int(source.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))
+        current_web_user: str = str(source.get(CONF_WEB_USERNAME, ""))
+        current_web_pass: str = str(source.get(CONF_WEB_PASSWORD, ""))
 
         filter_options = list(dict.fromkeys([*all_filters, *current_filters]))
         shaper_options = list(dict.fromkeys([*all_shapers, *current_shapers]))
@@ -208,8 +220,10 @@ class HQPlayerOptionsFlow(OptionsFlow):
                             ),
                         }
                     ),
-                    {"collapsed": True},
+                    {"collapsed": not errors},
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init", data_schema=schema, errors=errors
+        )

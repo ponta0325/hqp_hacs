@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 from typing import Any
 
 import voluptuous as vol
@@ -124,10 +125,12 @@ def ws_subscribe_meter(
                     "bins": base64.b64encode(quantized).decode("ascii"),
                     "levels": [
                         {
-                            "p": round(lv.peak, 1),
-                            "pm": round(lv.peak_max, 1),
-                            "r": round(lv.rms, 1),
-                            "rm": round(lv.rms_max, 1),
+                            "p": round(
+                                lv.peak if math.isfinite(lv.peak) else -386.0, 1
+                            ),
+                            "r": round(
+                                lv.rms if math.isfinite(lv.rms) else -386.0, 1
+                            ),
                         }
                         for lv in frame.levels
                     ],

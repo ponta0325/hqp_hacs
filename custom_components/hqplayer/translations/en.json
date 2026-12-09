@@ -46,6 +46,10 @@
           }
         }
       }
+    },
+    "error": {
+      "web_auth_failed": "HQPlayer Web UI authentication failed",
+      "web_cannot_connect": "Failed to connect to HQPlayer Web UI"
     }
   }
 }

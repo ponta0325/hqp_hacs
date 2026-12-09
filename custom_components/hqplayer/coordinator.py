@@ -53,6 +53,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         self.pending_changes: dict[str, str] = {}
         self._stop_event = asyncio.Event()
         self._sub_task: asyncio.Task[None] | None = None
+        self._external_refresh_task: asyncio.Task[None] | None = None
         self._sub_was_disconnected = False
 
     def start_subscription(self) -> None:
@@ -73,13 +74,15 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
     async def stop_subscription(self) -> None:
         """Stop background <Status subscribe="1"/> listener."""
         self._stop_event.set()
-        if self._sub_task is not None:
-            self._sub_task.cancel()
-            try:
-                await self._sub_task
-            except asyncio.CancelledError:
-                pass
-            self._sub_task = None
+        for task_attr in ("_sub_task", "_external_refresh_task"):
+            task = getattr(self, task_attr)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                setattr(self, task_attr, None)
 
     async def _handle_subscription_disconnect(self) -> None:
         """Mark entities unavailable when status subscription drops."""
@@ -98,14 +101,43 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         await self.async_refresh()
         self._sub_was_disconnected = not self.last_update_success
 
+    def _schedule_external_refresh(self) -> None:
+        """Schedule a debounced full/light refresh when external changes arrive."""
+        if self._external_refresh_task is not None and not self._external_refresh_task.done():
+            return
+
+        async def _debounced_refresh() -> None:
+            await asyncio.sleep(0.5)
+            if not self._stop_event.is_set() and not self.busy:
+                await self.async_refresh()
+
+        if hasattr(self.hass, "async_create_background_task"):
+            self._external_refresh_task = self.hass.async_create_background_task(
+                _debounced_refresh(),
+                name=f"{DOMAIN}_external_refresh",
+            )
+        else:
+            self._external_refresh_task = asyncio.create_task(_debounced_refresh())
+
     async def _handle_status_push(self, status_el: ET.Element) -> None:
         """Update playback metrics (apod, clips, I/O rates) on <Status> push."""
         if self.busy or self.data is None:
             return
-        updated = self.client.apply_status_metrics(status_el, self.data)
-        if updated == self.data:
+        prev = self.data
+        updated = self.client.apply_status_metrics(status_el, prev)
+        if updated == prev:
             return
+        mode_changed = updated.output_format != prev.output_format
+        dsp_changed = (
+            updated.active_filter != prev.active_filter
+            or updated.active_shaper != prev.active_shaper
+            or updated.junk_filter != prev.junk_filter
+        )
         self.async_set_updated_data(updated)
+        if mode_changed:
+            self.client.invalidate_options_cache()
+        if mode_changed or dsp_changed:
+            self._schedule_external_refresh()
 
     @property
     def busy(self) -> bool:
@@ -173,6 +205,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             _load_and_invalidate,
             verify=lambda s: s.config_profile == profile_name,
             timeout=15.0,
+            retry_on_error=True,
         )
         if ok:
             self.pending_changes.clear()
@@ -184,6 +217,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         action: Callable[[], Awaitable[None]],
         verify: Callable[[HQPlayerState], bool] | None = None,
         timeout: float = 10.0,
+        retry_on_error: bool = False,
     ) -> bool:
         """Execute a command and poll every 500ms until status matches (or timeout)."""
         self._busy_count += 1
@@ -196,12 +230,13 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
                 while True:
                     await asyncio.sleep(0.5)
                     await self.async_refresh()
-                    if not self.last_update_success:
-                        return False
-                    if verify is None or (
-                        self.data is not None and verify(self.data)
+                    if self.last_update_success and (
+                        verify is None
+                        or (self.data is not None and verify(self.data))
                     ):
                         return True
+                    if not self.last_update_success and not retry_on_error:
+                        return False
                     if loop.time() >= deadline:
                         _LOGGER.warning(
                             "Timed out waiting for HQPlayer state verification after %.1fs",
@@ -215,7 +250,12 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
     async def _async_update_data(self) -> HQPlayerState:
         """Fetch latest state from HQPlayer (full on first/mode-change, light otherwise)."""
         try:
-            return await self.client.fetch_light_state(self.data)
+            return await self.client.fetch_light_state(
+                self.data,
+                include_config_profiles=bool(
+                    self.web_client and self.web_client.configured
+                ),
+            )
         except HQPlayerConnectionError as err:
             self.client.invalidate_options_cache()
             raise UpdateFailed(f"Error communicating with HQPlayer: {err}") from err

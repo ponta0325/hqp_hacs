@@ -46,6 +46,10 @@
           }
         }
       }
+    },
+    "error": {
+      "web_auth_failed": "HQPlayer Web UI の認証に失敗しました",
+      "web_cannot_connect": "HQPlayer Web UI に接続できませんでした"
     }
   }
 }

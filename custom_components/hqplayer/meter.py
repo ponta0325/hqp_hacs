@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+import functools
 import logging
 import math
 import struct
@@ -58,6 +59,17 @@ def validate_header(channels: int, xform_length: int) -> None:
         raise ValueError(f"Invalid xform_length: {xform_length}")
 
 
+@functools.lru_cache(maxsize=8)
+def _get_float_struct(xlen: int) -> struct.Struct:
+    """Cache compiled float array struct per xformLength."""
+    return struct.Struct(f"<{xlen}f")
+
+
+def _finite(val: float, fallback: float) -> float:
+    """Return val when finite, otherwise fallback."""
+    return val if math.isfinite(val) else fallback
+
+
 def parse_meter_packet(
     header_bytes: bytes,
     payload_bytes: bytes,
@@ -71,6 +83,9 @@ def parse_meter_packet(
 
     ver, ch, xlen, xbits, bw, xtime, xgain, _res2 = HEADER_STRUCT.unpack(header_bytes)
     validate_header(ch, xlen)
+    bw = _finite(bw, 0.0)
+    xtime = _finite(xtime, 0.0)
+    xgain = _finite(xgain, 1.0)
 
     stride = DATA_SIZE + 2 * xlen * 4
     expected_size = ch * stride
@@ -79,7 +94,7 @@ def parse_meter_packet(
             f"Expected {expected_size}-byte payload, got {len(payload_bytes)}"
         )
 
-    float_struct = struct.Struct(f"<{xlen}f")
+    float_struct = _get_float_struct(xlen)
     levels: list[ChannelLevels] = []
     max_mag_sq = [0.0] * xlen
 
@@ -87,7 +102,12 @@ def parse_meter_packet(
         offset = c * stride
         pmax, pk, rms, rmax = DATA_STRUCT.unpack_from(payload_bytes, offset)
         levels.append(
-            ChannelLevels(peak_max=pmax, peak=pk, rms=rms, rms_max=rmax)
+            ChannelLevels(
+                peak_max=_finite(pmax, -386.0),
+                peak=_finite(pk, -386.0),
+                rms=_finite(rms, -386.0),
+                rms_max=_finite(rmax, -386.0),
+            )
         )
 
         re_offset = offset + DATA_SIZE
@@ -96,7 +116,9 @@ def parse_meter_packet(
         im_vals = float_struct.unpack_from(payload_bytes, im_offset)
 
         for k in range(xlen):
-            mag_sq = re_vals[k] * re_vals[k] + im_vals[k] * im_vals[k]
+            r = re_vals[k] if math.isfinite(re_vals[k]) else 0.0
+            i = im_vals[k] if math.isfinite(im_vals[k]) else 0.0
+            mag_sq = r * r + i * i
             if mag_sq > max_mag_sq[k]:
                 max_mag_sq[k] = mag_sq
 
@@ -221,7 +243,6 @@ class HQPlayerMeterManager:
         self._subscribers: set[Callable[[MeterFrame], None]] = set()
         self._task: asyncio.Task[None] | None = None
         self._writer: asyncio.StreamWriter | None = None
-        self._stop_requested = False
 
     @property
     def subscriber_count(self) -> int:
@@ -232,7 +253,6 @@ class HQPlayerMeterManager:
         """Register a frame callback; connects on first subscriber."""
         self._subscribers.add(callback)
         if self._task is None or self._task.done():
-            self._stop_requested = False
             self._task = asyncio.create_task(
                 self._run_loop(), name=f"hqplayer_meter_{self.host}_{self.port}"
             )
@@ -240,50 +260,57 @@ class HQPlayerMeterManager:
         def _unsubscribe() -> None:
             self._subscribers.discard(callback)
             if not self._subscribers:
-                self._stop_requested = True
+                task = self._task
+                self._task = None
                 self._close_writer()
-                if self._task is not None and not self._task.done():
-                    self._task.cancel()
+                if task is not None and not task.done():
+                    task.cancel()
 
         return _unsubscribe
 
     async def async_stop(self) -> None:
         """Disconnect and stop background reader task."""
         self._subscribers.clear()
-        self._stop_requested = True
+        task = self._task
+        self._task = None
         self._close_writer()
-        if self._task is not None:
-            if not self._task.done():
-                self._task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
                 try:
-                    await self._task
+                    await task
                 except asyncio.CancelledError:
                     pass
-            self._task = None
 
-    def _close_writer(self) -> None:
-        """Close active TCP writer if open."""
-        if self._writer is not None:
+    def _close_writer(self, writer: asyncio.StreamWriter | None = None) -> None:
+        """Close active TCP writer if it matches (or unconditionally when None)."""
+        target = self._writer if writer is None else (writer if self._writer is writer else None)
+        if target is not None:
             try:
-                self._writer.close()
+                target.close()
             except OSError:
                 pass
-            self._writer = None
+            if self._writer is target:
+                self._writer = None
 
     async def _run_loop(self) -> None:
         """Maintain TCP 4322 connection while subscribers exist."""
         backoff = 1.0
         min_interval = 1.0 / self.max_fps if self.max_fps > 0 else 0.0
         last_parse = 0.0
+        current_task = asyncio.current_task()
 
         try:
-            while self._subscribers and not self._stop_requested:
-                reader: asyncio.StreamReader | None = None
+            while self._subscribers and self._task is current_task:
+                writer: asyncio.StreamWriter | None = None
                 try:
                     reader, writer = await asyncio.wait_for(
                         asyncio.open_connection(self.host, self.port),
                         timeout=self.timeout,
                     )
+                    if not self._subscribers or self._task is not current_task:
+                        writer.close()
+                        break
                     self._writer = writer
                     backoff = 1.0
                     _LOGGER.debug(
@@ -292,7 +319,7 @@ class HQPlayerMeterManager:
                         self.port,
                     )
 
-                    while self._subscribers and not self._stop_requested:
+                    while self._subscribers and self._task is current_task:
                         header_bytes = await reader.readexactly(HEADER_SIZE)
                         _ver, ch, xlen, *_rest = HEADER_STRUCT.unpack(header_bytes)
                         validate_header(ch, xlen)
@@ -316,7 +343,7 @@ class HQPlayerMeterManager:
                 except asyncio.CancelledError:
                     raise
                 except (asyncio.IncompleteReadError, OSError, TimeoutError, ValueError) as err:
-                    if not self._subscribers or self._stop_requested:
+                    if not self._subscribers or self._task is not current_task:
                         break
                     _LOGGER.debug(
                         "HQPlayer meter stream %s:%s disconnected (%s); retrying in %.1fs",
@@ -326,12 +353,14 @@ class HQPlayerMeterManager:
                         backoff,
                     )
                 finally:
-                    self._close_writer()
+                    if writer is not None:
+                        self._close_writer(writer)
 
-                if self._subscribers and not self._stop_requested:
+                if self._subscribers and self._task is current_task:
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2.0, 10.0)
         except asyncio.CancelledError:
             pass
         finally:
-            self._close_writer()
+            if self._task is current_task:
+                self._close_writer()

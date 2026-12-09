@@ -18,6 +18,7 @@ _STATE_MAP = {
     "1": "paused",
     "2": "playing",
 }
+_MAX_XML_BYTES = 1_048_576
 
 
 class HQPlayerError(Exception):
@@ -171,7 +172,7 @@ class HQPlayerClient:
                                 f"HQPlayer command {xml_command} failed with result={result!r}"
                             )
                     return resp
-                except (OSError, TimeoutError, EOFError, ET.ParseError) as err:
+                except (OSError, TimeoutError, EOFError, ET.ParseError, ValueError) as err:
                     await self.disconnect()
                     last_err = err
                     if was_connected and attempt == 0:
@@ -192,12 +193,16 @@ class HQPlayerClient:
         """Read from stream until a complete root XML element is parsed."""
         parser = ET.XMLPullParser(events=("start", "end"))
         depth = 0
+        total_bytes = 0
         root: ET.Element | None = None
 
         while True:
             chunk = await reader.read(4096)
             if not chunk:
                 raise EOFError("Connection closed by HQPlayer")
+            total_bytes += len(chunk)
+            if total_bytes > _MAX_XML_BYTES:
+                raise ValueError("XML response exceeded maximum size")
             parser.feed(chunk)
             for event, elem in parser.read_events():
                 if event == "start":
@@ -445,7 +450,7 @@ class HQPlayerClient:
                         await on_status(elem)
             except asyncio.CancelledError:
                 raise
-            except (OSError, TimeoutError, EOFError, ET.ParseError) as err:
+            except (OSError, TimeoutError, EOFError, ET.ParseError, ValueError) as err:
                 _LOGGER.debug("Status subscription disconnected: %s", err)
                 if not stop_event.is_set() and on_disconnect is not None:
                     await on_disconnect()
@@ -463,15 +468,26 @@ class HQPlayerClient:
                 except TimeoutError:
                     pass
 
-    async def fetch_light_state(self, current: HQPlayerState | None) -> HQPlayerState:
+    async def fetch_light_state(
+        self,
+        current: HQPlayerState | None,
+        *,
+        include_config_profiles: bool = True,
+    ) -> HQPlayerState:
         """Fetch only lightweight state (<Status/>, <State/>, Matrix, VolumeRange)."""
         if not self._options_loaded or current is None:
-            return await self.fetch_full_state()
+            return await self.fetch_full_state(
+                include_config_profiles=include_config_profiles
+            )
 
         status_el = await self.get_status()
         state_el = await self.get_state()
         matrix_current = await self.get_matrix_profile()
-        config_profiles, config_profile = await self.get_configuration_list()
+        config_profiles, config_profile = (
+            await self.get_configuration_list()
+            if include_config_profiles
+            else ([], None)
+        )
         vol_min, vol_max, vol_enabled = await self.get_volume_range()
 
         return self._build_state(
@@ -492,7 +508,9 @@ class HQPlayerClient:
             vol_enabled=vol_enabled,
         )
 
-    async def fetch_full_state(self) -> HQPlayerState:
+    async def fetch_full_state(
+        self, *, include_config_profiles: bool = True
+    ) -> HQPlayerState:
         """Fetch current status, engine state, and all dynamic option lists."""
         status_el = await self.get_status()
         state_el = await self.get_state()
@@ -503,7 +521,11 @@ class HQPlayerClient:
         matrix_profiles = await self.get_matrix_profiles()
         matrix_current = await self.get_matrix_profile()
         junk_filters = await self.get_junk_filters()
-        config_profiles, config_profile = await self.get_configuration_list()
+        config_profiles, config_profile = (
+            await self.get_configuration_list()
+            if include_config_profiles
+            else ([], None)
+        )
         vol_min, vol_max, vol_enabled = await self.get_volume_range()
         self._options_loaded = True
 
@@ -663,7 +685,7 @@ class HQPlayerClient:
         if idx_nx is None:
             idx_nx = idx_1x
         await self._send_command(
-            f'<SetFilter value="{idx_nx}" value1x="{idx_1x}"/>',
+            f"<SetFilter value={quoteattr(str(idx_nx))} value1x={quoteattr(str(idx_1x))}/>",
             check_result=True,
         )
         self._current_filter_1x_idx = idx_1x
@@ -680,18 +702,24 @@ class HQPlayerClient:
     async def set_shaper(self, name: str) -> None:
         """Set shaper / modulator by name (<SetShaping value="{index}"/>)."""
         val = self._shaper_name_to_val.get(name, name)
-        await self._send_command(f'<SetShaping value="{val}"/>', check_result=True)
+        await self._send_command(
+            f"<SetShaping value={quoteattr(str(val))}/>", check_result=True
+        )
 
     async def set_output_mode(self, name: str) -> None:
         """Set output mode by name (maps to HQPlayer index)."""
         val = self._mode_name_to_val.get(name, name)
-        await self._send_command(f'<SetMode value="{val}"/>', check_result=True)
+        await self._send_command(
+            f"<SetMode value={quoteattr(str(val))}/>", check_result=True
+        )
         self.invalidate_options_cache()
 
     async def set_sample_rate(self, name: str) -> None:
         """Set output sample rate by name (maps to HQPlayer value)."""
         val = self._rate_name_to_val.get(name, name)
-        await self._send_command(f'<SetRate value="{val}"/>', check_result=True)
+        await self._send_command(
+            f"<SetRate value={quoteattr(str(val))}/>", check_result=True
+        )
 
     async def set_matrix_profile(self, name: str) -> None:
         """Set matrix profile (<MatrixSetProfile value="..."/>)."""
@@ -703,5 +731,5 @@ class HQPlayerClient:
         """Set playback/junk filter by name (<SetJunkFilter value="..."/>)."""
         val = self._junk_filter_name_to_val.get(name, name)
         await self._send_command(
-            f'<SetJunkFilter value="{val}"/>', check_result=True
+            f"<SetJunkFilter value={quoteattr(str(val))}/>", check_result=True
         )

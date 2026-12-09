@@ -84,6 +84,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     this._subSeq = 0;
     this._connected = false;
     this._idleTimer = null;
+    this._retryTimer = null;
     this._resizeObserver = null;
     this._lastBw = 0;
     this._lastScale = "";
@@ -218,6 +219,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
 
   _unsubscribe() {
     this._subSeq += 1;
+    this._clearRetryTimer();
     if (this._unsub) {
       const fn = this._unsub;
       this._unsub = null;
@@ -230,8 +232,27 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     this._connected = false;
   }
 
+  _clearRetryTimer() {
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+  }
+
+  _scheduleRetry() {
+    this._clearRetryTimer();
+    if (!this.isConnected || document.hidden) return;
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null;
+      if (this.isConnected && !document.hidden && this._hass && !this._unsub) {
+        this._subscribe();
+      }
+    }, 5000);
+  }
+
   async _subscribe() {
     if (!this._hass || !this._hass.connection) return;
+    this._clearRetryTimer();
     const seq = ++this._subSeq;
     const payload = {
       type: "hqplayer/subscribe_meter",
@@ -263,6 +284,9 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     } catch (_err) {
       this._connected = false;
       this._setIdleState();
+      if (seq === this._subSeq) {
+        this._scheduleRetry();
+      }
     }
   }
 
@@ -336,7 +360,12 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     }
 
     // Decode Base64 uint8 bins
-    const raw = atob(msg.bins);
+    let raw = "";
+    try {
+      raw = typeof msg.bins === "string" ? atob(msg.bins) : "";
+    } catch (_err) {
+      return;
+    }
     const numBins = raw.length;
     const wf = this.shadowRoot.querySelector(".waterfall");
     if (wf && numBins > 0) {

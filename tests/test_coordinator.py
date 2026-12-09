@@ -158,7 +158,7 @@ class FakeClient:
     async def disconnect(self) -> None:
         self.disconnected += 1
 
-    async def fetch_light_state(self, _current):
+    async def fetch_light_state(self, _current, **_kwargs):
         if self.fail_fetch:
             raise HQPlayerConnectionError("offline")
         return self.state
@@ -285,6 +285,41 @@ class TestHQPlayerCoordinator(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HQPlayerCommandError):
             await self.coord.async_apply_pending()
         self.assertEqual(self.coord.pending_changes, {"shaper": "NS9"})
+
+    async def test_execute_command_retry_on_error(self) -> None:
+        attempts = 0
+        recover_on_attempt: int | None = 2
+        self.client.fail_fetch = True
+
+        async def noop() -> None:
+            pass
+
+        orig_sleep = coord_mod.asyncio.sleep
+
+        async def fast_sleep(_delay: float) -> None:
+            nonlocal attempts
+            attempts += 1
+            if recover_on_attempt is not None and attempts >= recover_on_attempt:
+                self.client.fail_fetch = False
+            await orig_sleep(0)
+
+        coord_mod.asyncio.sleep = fast_sleep
+        try:
+            ok = await self.coord.async_execute_command(
+                noop, verify=lambda s: s.state == "playing", timeout=5.0, retry_on_error=True
+            )
+            self.assertTrue(ok)
+            self.assertGreaterEqual(attempts, 2)
+
+            # Without retry_on_error, returns False immediately on failed refresh
+            recover_on_attempt = None
+            self.client.fail_fetch = True
+            ok_no_retry = await self.coord.async_execute_command(
+                noop, verify=lambda s: s.state == "playing", timeout=5.0, retry_on_error=False
+            )
+            self.assertFalse(ok_no_retry)
+        finally:
+            coord_mod.asyncio.sleep = orig_sleep
 
 
 if __name__ == "__main__":

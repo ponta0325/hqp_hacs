@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HQPlayerConfigEntry
-from .api import HQPlayerClient, HQPlayerState
+from .api import HQPlayerState
 from .const import CONF_ALLOWED_FILTERS, CONF_ALLOWED_SHAPERS
 from .coordinator import HQPlayerDataUpdateCoordinator
 from .entity import HQPlayerEntity
@@ -22,7 +22,6 @@ class HQPlayerSelectDescription(SelectEntityDescription):
 
     options_fn: Callable[[HQPlayerState], list[str]]
     current_fn: Callable[[HQPlayerState], str | None]
-    select_fn: Callable[[HQPlayerClient, str], Awaitable[None]]
 
 
 SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
@@ -32,7 +31,6 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         icon="mdi:sine-wave",
         options_fn=lambda s: s.filters_1x,
         current_fn=lambda s: s.filter_1x,
-        select_fn=lambda c, v: c.set_filter_1x(v),
     ),
     HQPlayerSelectDescription(
         key="filter_nx",
@@ -40,7 +38,6 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         icon="mdi:sine-wave",
         options_fn=lambda s: s.filters_nx,
         current_fn=lambda s: s.filter_nx,
-        select_fn=lambda c, v: c.set_filter_nx(v),
     ),
     HQPlayerSelectDescription(
         key="shaper",
@@ -48,7 +45,6 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         icon="mdi:waveform",
         options_fn=lambda s: s.shapers,
         current_fn=lambda s: s.shaper,
-        select_fn=lambda c, v: c.set_shaper(v),
     ),
     HQPlayerSelectDescription(
         key="output_mode",
@@ -56,7 +52,6 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         icon="mdi:audio-video",
         options_fn=lambda s: s.output_modes,
         current_fn=lambda s: s.output_mode,
-        select_fn=lambda c, v: c.set_output_mode(v),
     ),
     HQPlayerSelectDescription(
         key="matrix_profile",
@@ -64,7 +59,6 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         icon="mdi:matrix",
         options_fn=lambda s: s.matrix_profiles,
         current_fn=lambda s: s.matrix_profile,
-        select_fn=lambda c, v: c.set_matrix_profile(v),
     ),
     HQPlayerSelectDescription(
         key="junk_filter",
@@ -72,7 +66,6 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
         icon="mdi:filter-outline",
         options_fn=lambda s: s.junk_filters,
         current_fn=lambda s: s.junk_filter,
-        select_fn=lambda c, v: c.set_junk_filter(v),
     ),
 )
 
@@ -82,7 +75,6 @@ CONFIG_PROFILE_DESCRIPTION = HQPlayerSelectDescription(
     icon="mdi:cog-outline",
     options_fn=lambda s: s.config_profiles,
     current_fn=lambda s: s.config_profile,
-    select_fn=lambda c, v: c.set_output_mode(v),
 )
 
 

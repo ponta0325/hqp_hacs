@@ -287,6 +287,17 @@ class TestHQPlayerClient(unittest.IsolatedAsyncioTestCase):
         await self.client.set_matrix_profile(name)
         self.assertEqual(self.server.matrix, name)
 
+    async def test_set_matrix_profile_tolerates_empty_playlist_error(self) -> None:
+        # Case 1: MatrixSetProfile returns Error, but MatrixGetProfile confirms update
+        self.server.fail_next_tags.add("MatrixSetProfile")
+        self.server.matrix = "Umi"
+        await self.client.set_matrix_profile("Umi")
+
+        # Case 2: MatrixSetProfile returns Error and MatrixGetProfile does not match
+        self.server.fail_next_tags.add("MatrixSetProfile")
+        with self.assertRaises(HQPlayerCommandError):
+            await self.client.set_matrix_profile("DX1")
+
     async def test_apply_status_metrics_clears_missing_metadata_and_detects_no_change(self) -> None:
         base = HQPlayerState(
             state="playing",

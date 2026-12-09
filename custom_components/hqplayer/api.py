@@ -168,9 +168,13 @@ class HQPlayerClient:
                             ET.tostring(resp, encoding="unicode"),
                         )
                         if check_result:
-                            raise HQPlayerCommandError(
+                            detail = (resp.text or "").strip()
+                            msg = (
                                 f"HQPlayer command {xml_command} failed with result={result!r}"
                             )
+                            if detail:
+                                msg += f" ({detail})"
+                            raise HQPlayerCommandError(msg)
                     return resp
                 except (OSError, TimeoutError, EOFError, ET.ParseError, ValueError) as err:
                     await self.disconnect()
@@ -722,10 +726,24 @@ class HQPlayerClient:
         )
 
     async def set_matrix_profile(self, name: str) -> None:
-        """Set matrix profile (<MatrixSetProfile value="..."/>)."""
-        await self._send_command(
-            f"<MatrixSetProfile value={quoteattr(name)}/>", check_result=True
-        )
+        """Set matrix profile (<MatrixSetProfile value="..."/>).
+
+        When HQPlayer is stopped with an empty playlist, MatrixSetProfile
+        updates the active profile but still returns result="Error" due to
+        clPlaylist::GetTrackFile(). Verify via MatrixGetProfile before failing.
+        """
+        try:
+            await self._send_command(
+                f"<MatrixSetProfile value={quoteattr(name)}/>", check_result=True
+            )
+        except HQPlayerCommandError:
+            if await self.get_matrix_profile() == name:
+                _LOGGER.debug(
+                    "MatrixSetProfile(%r) returned Error but profile is active; ignoring",
+                    name,
+                )
+                return
+            raise
 
     async def set_junk_filter(self, name: str) -> None:
         """Set playback/junk filter by name (<SetJunkFilter value="..."/>)."""

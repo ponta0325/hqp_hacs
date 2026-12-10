@@ -197,17 +197,16 @@ views:
             name: Apply
             color: blue
             hide_state: true
-            vertical: false
+            vertical: true
             tap_action:
               action: perform-action
               perform_action: button.press
               target:
                 entity_id: {{ apply_btn }}
             icon_tap_action:
-              action: perform-action
-              perform_action: button.press
-              target:
-                entity_id: {{ apply_btn }}
+              action: none
+            features_position: bottom
             grid_options:
               columns: full
+              rows: 2
 ```

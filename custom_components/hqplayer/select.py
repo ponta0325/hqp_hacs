@@ -56,7 +56,7 @@ SELECT_DESCRIPTIONS: tuple[HQPlayerSelectDescription, ...] = (
     HQPlayerSelectDescription(
         key="matrix_profile",
         name="Matrix Profile",
-        icon="mdi:matrix",
+        icon="mdi:tune-vertical",
         options_fn=lambda s: s.matrix_profiles,
         current_fn=lambda s: s.matrix_profile,
     ),

@@ -33,12 +33,14 @@ type: custom:hqplayer-status-card
 ```yaml
 type: custom:hqplayer-spectrogram-card
 title: HQPlayer Spectrogram
+palette: hqplayer  # hqplayer or inferno
 scale: auto        # auto (log <= 48kHz, linear > 48kHz), log, or linear
 fps: 15            # 1..30
-bins: 192          # 32..512
-min_db: -120
+bins: 384          # 32..1025
+min_db: auto       # auto (scales by bit depth) or fixed dB (e.g. -120)
 max_db: 0
-height: 180
+height: 180        # 80..480
+show_nyquist: true # Show base/sub-band Nyquist markers
 show_levels: true  # Show L/R Peak & RMS level meters
 ```
 
@@ -75,12 +77,14 @@ views:
               columns: full
           - type: custom:hqplayer-spectrogram-card
             title: HQPlayer Spectrogram
+            palette: hqplayer
             scale: auto
             fps: 15
             bins: 384
-            min_db: -120
+            min_db: auto
             max_db: 0
             height: 360
+            show_nyquist: true
             show_levels: true
             grid_options:
               columns: full

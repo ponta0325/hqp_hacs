@@ -48,6 +48,7 @@ class MeterFrame:
     xform_gain: float
     levels: list[ChannelLevels]
     spectrum_db: list[float]
+    channel_spectra_db: list[list[float]]
     timestamp: float
 
 
@@ -97,6 +98,9 @@ def parse_meter_packet(
     float_struct = _get_float_struct(xlen)
     levels: list[ChannelLevels] = []
     max_mag_sq = [0.0] * xlen
+    channel_spectra_db: list[list[float]] = []
+    gain = xgain if xgain > 0.0 else 1.0
+    gain_sq = gain * gain
 
     for c in range(ch):
         offset = c * stride
@@ -115,15 +119,16 @@ def parse_meter_packet(
         re_vals = float_struct.unpack_from(payload_bytes, re_offset)
         im_vals = float_struct.unpack_from(payload_bytes, im_offset)
 
+        ch_db: list[float] = [0.0] * xlen
         for k in range(xlen):
             r = re_vals[k] if math.isfinite(re_vals[k]) else 0.0
             i = im_vals[k] if math.isfinite(im_vals[k]) else 0.0
             mag_sq = r * r + i * i
             if mag_sq > max_mag_sq[k]:
                 max_mag_sq[k] = mag_sq
+            ch_db[k] = 10.0 * math.log10(max(mag_sq * gain_sq, _MIN_MAG_SQ))
+        channel_spectra_db.append(ch_db)
 
-    gain = xgain if xgain > 0.0 else 1.0
-    gain_sq = gain * gain
     spectrum_db = [
         10.0 * math.log10(max(m_sq * gain_sq, _MIN_MAG_SQ))
         for m_sq in max_mag_sq
@@ -139,8 +144,28 @@ def parse_meter_packet(
         xform_gain=xgain,
         levels=levels,
         spectrum_db=spectrum_db,
+        channel_spectra_db=channel_spectra_db,
         timestamp=time.monotonic() if timestamp is None else timestamp,
     )
+
+
+def resolve_min_db(
+    min_db: float | str, xform_bits: int, max_db: float = 0.0
+) -> float:
+    """Resolve 'auto' min_db from source bit depth or return explicit floor."""
+    if min_db == "auto":
+        if xform_bits < 0:
+            resolved = -144.0
+        elif xform_bits > 0:
+            resolved = -min(144.0, max(96.0, float(xform_bits) * 6.0))
+        else:
+            resolved = -120.0
+    else:
+        resolved = float(min_db)
+
+    if resolved >= max_db:
+        return max_db - 60.0
+    return resolved
 
 
 def resolve_scale(scale: str, bandwidth: float) -> str:

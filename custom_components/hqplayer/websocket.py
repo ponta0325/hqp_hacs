@@ -13,7 +13,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN
-from .meter import MeterFrame, downsample_and_quantize, resolve_scale
+from .meter import (
+    MeterFrame,
+    downsample_and_quantize,
+    resolve_min_db,
+    resolve_scale,
+)
 
 _WS_REGISTERED_KEY = f"{DOMAIN}_ws_registered"
 
@@ -44,15 +49,16 @@ def _resolve_entry(hass: HomeAssistant, entry_id: str | None) -> ConfigEntry | N
     {
         vol.Required("type"): "hqplayer/subscribe_meter",
         vol.Optional("entry_id"): str,
-        vol.Optional("bins", default=192): vol.All(
-            vol.Coerce(int), vol.Range(min=32, max=512)
+        vol.Optional("bins", default=384): vol.All(
+            vol.Coerce(int), vol.Range(min=32, max=1025)
         ),
         vol.Optional("scale", default="auto"): vol.In(["auto", "log", "linear"]),
         vol.Optional("fps", default=15): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=30)
         ),
-        vol.Optional("min_db", default=-120.0): vol.All(
-            vol.Coerce(float), vol.Range(min=-200.0, max=-10.0)
+        vol.Optional("min_db", default="auto"): vol.Any(
+            "auto",
+            vol.All(vol.Coerce(float), vol.Range(min=-200.0, max=-10.0)),
         ),
         vol.Optional("max_db", default=0.0): vol.All(
             vol.Coerce(float), vol.Range(min=-60.0, max=24.0)
@@ -84,10 +90,8 @@ def ws_subscribe_meter(
     num_bins: int = msg["bins"]
     requested_scale: str = msg["scale"]
     fps: int = msg["fps"]
-    min_db: float = msg["min_db"]
+    requested_min_db: float | str = msg["min_db"]
     max_db: float = msg["max_db"]
-    if min_db >= max_db:
-        min_db = max_db - 60.0
 
     min_interval = 1.0 / fps
     last_sent = 0.0
@@ -100,13 +104,34 @@ def ws_subscribe_meter(
         last_sent = frame.timestamp
 
         effective_scale = resolve_scale(requested_scale, frame.bandwidth)
+        effective_min_db = resolve_min_db(requested_min_db, frame.xform_bits, max_db)
         min_freq = 20.0 if effective_scale == "log" else 0.0
-        quantized = downsample_and_quantize(
-            frame.spectrum_db,
+
+        left_db = (
+            frame.channel_spectra_db[0]
+            if frame.channel_spectra_db
+            else frame.spectrum_db
+        )
+        right_db = (
+            frame.channel_spectra_db[1]
+            if len(frame.channel_spectra_db) > 1
+            else left_db
+        )
+        quantized_l = downsample_and_quantize(
+            left_db,
             frame.bandwidth,
             num_bins=num_bins,
             scale=effective_scale,
-            min_db=min_db,
+            min_db=effective_min_db,
+            max_db=max_db,
+            min_freq=min_freq,
+        )
+        quantized_r = downsample_and_quantize(
+            right_db,
+            frame.bandwidth,
+            num_bins=num_bins,
+            scale=effective_scale,
+            min_db=effective_min_db,
             max_db=max_db,
             min_freq=min_freq,
         )
@@ -120,9 +145,10 @@ def ws_subscribe_meter(
                     "bits": frame.xform_bits,
                     "scale": effective_scale,
                     "min_freq": min_freq,
-                    "min_db": min_db,
+                    "min_db": effective_min_db,
                     "max_db": max_db,
-                    "bins": base64.b64encode(quantized).decode("ascii"),
+                    "bins_l": base64.b64encode(quantized_l).decode("ascii"),
+                    "bins_r": base64.b64encode(quantized_r).decode("ascii"),
                     "levels": [
                         {
                             "p": round(

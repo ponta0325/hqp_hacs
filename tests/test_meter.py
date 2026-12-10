@@ -31,6 +31,7 @@ DATA_STRUCT = meter_mod.DATA_STRUCT
 HQPlayerMeterManager = meter_mod.HQPlayerMeterManager
 downsample_and_quantize = meter_mod.downsample_and_quantize
 parse_meter_packet = meter_mod.parse_meter_packet
+resolve_min_db = meter_mod.resolve_min_db
 resolve_scale = meter_mod.resolve_scale
 
 
@@ -168,6 +169,14 @@ class TestMeterParsing(unittest.TestCase):
         self.assertAlmostEqual(
             frame.spectrum_db[50], 10.0 * math.log10(0.5), places=3
         )
+        # Per-channel spectra remain separated
+        self.assertEqual(len(frame.channel_spectra_db), 2)
+        self.assertAlmostEqual(frame.channel_spectra_db[0][10], 0.0, places=4)
+        self.assertLess(frame.channel_spectra_db[0][50], -200.0)
+        self.assertLess(frame.channel_spectra_db[1][10], -200.0)
+        self.assertAlmostEqual(
+            frame.channel_spectra_db[1][50], 10.0 * math.log10(0.5), places=3
+        )
 
         # 192 kHz Hi-Res float packet
         header_hi, payload_hi = build_packet(
@@ -202,6 +211,16 @@ class TestMeterParsing(unittest.TestCase):
         self.assertEqual(resolve_scale("linear", 22050.0), "linear")
         with self.assertRaises(ValueError):
             resolve_scale("invalid", 22050.0)
+
+    def test_resolve_min_db(self) -> None:
+        self.assertEqual(resolve_min_db("auto", 16), -96.0)
+        self.assertEqual(resolve_min_db("auto", 20), -120.0)
+        self.assertEqual(resolve_min_db("auto", 24), -144.0)
+        self.assertEqual(resolve_min_db("auto", 32), -144.0)
+        self.assertEqual(resolve_min_db("auto", -32), -144.0)
+        self.assertEqual(resolve_min_db("auto", 0), -120.0)
+        self.assertEqual(resolve_min_db(-110.0, 16), -110.0)
+        self.assertEqual(resolve_min_db(10.0, 16, max_db=0.0), -60.0)
 
     def test_downsample_and_quantize_linear_and_log(self) -> None:
         spectrum = [-120.0] * 1025

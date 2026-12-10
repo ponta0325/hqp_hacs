@@ -5,6 +5,17 @@
 
 import "./hqplayer-status-card.js";
 
+const HQPLAYER_STOPS = [
+  [0.0, [0, 0, 0]],
+  [0.14, [0, 42, 16]],
+  [0.32, [0, 130, 32]],
+  [0.5, [120, 210, 20]],
+  [0.68, [255, 225, 20]],
+  [0.84, [255, 96, 16]],
+  [0.95, [255, 24, 24]],
+  [1.0, [255, 240, 180]],
+];
+
 const INFERNO_STOPS = [
   [0.0, [4, 3, 14]],
   [0.14, [31, 12, 72]],
@@ -17,16 +28,16 @@ const INFERNO_STOPS = [
   [1.0, [252, 255, 164]],
 ];
 
-function buildColorLUT() {
+function buildColorLUT(stops) {
   const lut = new Uint8ClampedArray(256 * 4);
   for (let i = 0; i < 256; i++) {
     const t = i / 255;
-    let s0 = INFERNO_STOPS[0];
-    let s1 = INFERNO_STOPS[INFERNO_STOPS.length - 1];
-    for (let j = 0; j < INFERNO_STOPS.length - 1; j++) {
-      if (t >= INFERNO_STOPS[j][0] && t <= INFERNO_STOPS[j + 1][0]) {
-        s0 = INFERNO_STOPS[j];
-        s1 = INFERNO_STOPS[j + 1];
+    let s0 = stops[0];
+    let s1 = stops[stops.length - 1];
+    for (let j = 0; j < stops.length - 1; j++) {
+      if (t >= stops[j][0] && t <= stops[j + 1][0]) {
+        s0 = stops[j];
+        s1 = stops[j + 1];
         break;
       }
     }
@@ -41,7 +52,10 @@ function buildColorLUT() {
   return lut;
 }
 
-const COLOR_LUT = buildColorLUT();
+const PALETTES = {
+  hqplayer: { lut: buildColorLUT(HQPLAYER_STOPS), bg: "rgb(0, 0, 0)" },
+  inferno: { lut: buildColorLUT(INFERNO_STOPS), bg: "rgb(4, 3, 14)" },
+};
 const SCALE_CYCLE = ["auto", "log", "linear"];
 
 function formatFreq(hz) {
@@ -71,12 +85,14 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._config = {
       title: "HQPlayer Spectrogram",
+      palette: "hqplayer",
       scale: "auto",
       fps: 15,
-      bins: 192,
-      min_db: -120,
+      bins: 384,
+      min_db: "auto",
       max_db: 0,
       height: 180,
+      show_nyquist: true,
       show_levels: true,
     };
     this._hass = null;
@@ -99,26 +115,36 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     return {
       type: "custom:hqplayer-spectrogram-card",
       title: "HQPlayer Spectrogram",
+      palette: "hqplayer",
       scale: "auto",
+      min_db: "auto",
+      show_nyquist: true,
       show_levels: true,
     };
   }
 
   setConfig(config) {
     if (!config) throw new Error("Invalid configuration");
+    const minDb =
+      config.min_db === undefined || config.min_db === "auto"
+        ? "auto"
+        : Number(config.min_db);
     this._config = {
       title: config.title ?? "HQPlayer Spectrogram",
       entry_id: config.entry_id || undefined,
+      palette: PALETTES[config.palette] ? config.palette : "hqplayer",
       scale: SCALE_CYCLE.includes(config.scale) ? config.scale : "auto",
       fps: Math.min(30, Math.max(1, Number(config.fps ?? 15))),
-      bins: Math.min(512, Math.max(32, Number(config.bins ?? 192))),
-      min_db: Number(config.min_db ?? -120),
+      bins: Math.min(1025, Math.max(32, Number(config.bins ?? 384))),
+      min_db: Number.isNaN(minDb) ? "auto" : minDb,
       max_db: Number(config.max_db ?? 0),
       height: Math.min(480, Math.max(80, Number(config.height ?? 180))),
+      show_nyquist: config.show_nyquist !== false,
       show_levels: config.show_levels !== false,
     };
     this._columnImg = null;
     this._render();
+    this._setupResizeObserver();
     this._resubscribe();
   }
 
@@ -162,10 +188,10 @@ class HQPlayerSpectrogramCard extends HTMLElement {
 
   _setupResizeObserver() {
     this._teardownResizeObserver();
-    const wrap = this.shadowRoot.querySelector(".canvas-wrap");
-    if (!wrap || typeof ResizeObserver === "undefined") return;
+    const row = this.shadowRoot.querySelector(".spec-row");
+    if (!row || typeof ResizeObserver === "undefined") return;
     this._resizeObserver = new ResizeObserver(() => this._syncCanvasSize());
-    this._resizeObserver.observe(wrap);
+    this._resizeObserver.observe(row);
     this._syncCanvasSize();
   }
 
@@ -176,17 +202,12 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     }
   }
 
-  _syncCanvasSize() {
-    const wrap = this.shadowRoot.querySelector(".canvas-wrap");
-    const wf = this.shadowRoot.querySelector(".waterfall");
-    const ov = this.shadowRoot.querySelector(".overlay");
-    if (!wrap || !wf || !ov) return;
-
-    const width = Math.max(120, Math.floor(wrap.clientWidth));
-    const height = this._config.height;
+  _syncPair(wrap, wf, ov, height, bg, anchorRight) {
+    if (!wrap || !wf || !ov) return false;
+    const width = Math.max(80, Math.floor(wrap.clientWidth));
+    let resized = false;
 
     if (wf.width !== width || wf.height !== height) {
-      // Preserve existing waterfall image across resizes when possible
       let prev = null;
       if (wf.width > 0 && wf.height > 0) {
         prev = document.createElement("canvas");
@@ -197,16 +218,41 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       wf.width = width;
       wf.height = height;
       const wfCtx = wf.getContext("2d");
-      wfCtx.fillStyle = "rgb(4, 3, 14)";
+      wfCtx.fillStyle = bg;
       wfCtx.fillRect(0, 0, width, height);
       if (prev) {
-        wfCtx.drawImage(prev, width - prev.width, 0);
+        wfCtx.drawImage(prev, anchorRight ? width - prev.width : 0, 0);
       }
     }
 
     if (ov.width !== width || ov.height !== height) {
       ov.width = width;
       ov.height = height;
+      resized = true;
+    }
+    return resized;
+  }
+
+  _syncCanvasSize() {
+    const height = this._config.height;
+    const bg = (PALETTES[this._config.palette] || PALETTES.hqplayer).bg;
+    const rL = this._syncPair(
+      this.shadowRoot.querySelector(".wrap-l"),
+      this.shadowRoot.querySelector(".waterfall-l"),
+      this.shadowRoot.querySelector(".overlay-l"),
+      height,
+      bg,
+      true
+    );
+    const rR = this._syncPair(
+      this.shadowRoot.querySelector(".wrap-r"),
+      this.shadowRoot.querySelector(".waterfall-r"),
+      this.shadowRoot.querySelector(".overlay-r"),
+      height,
+      bg,
+      false
+    );
+    if (rL || rR) {
       this._drawAxisOverlay();
     }
   }
@@ -359,17 +405,24 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       this._drawAxisOverlay();
     }
 
-    // Decode Base64 uint8 bins
-    let raw = "";
+    // Decode Base64 uint8 bins (L and R)
+    let rawL = "";
+    let rawR = "";
     try {
-      raw = typeof msg.bins === "string" ? atob(msg.bins) : "";
+      const srcL = typeof msg.bins_l === "string" ? msg.bins_l : msg.bins;
+      const srcR = typeof msg.bins_r === "string" ? msg.bins_r : srcL;
+      rawL = typeof srcL === "string" ? atob(srcL) : "";
+      rawR = typeof srcR === "string" ? atob(srcR) : "";
     } catch (_err) {
       return;
     }
-    const numBins = raw.length;
-    const wf = this.shadowRoot.querySelector(".waterfall");
-    if (wf && numBins > 0) {
-      this._drawWaterfallColumn(wf, raw, numBins, scaleChanged);
+    const wfL = this.shadowRoot.querySelector(".waterfall-l");
+    const wfR = this.shadowRoot.querySelector(".waterfall-r");
+    if (wfL && rawL.length > 0) {
+      this._drawWaterfallColumn(wfL, rawL, rawL.length, scaleChanged, "left");
+    }
+    if (wfR && rawR.length > 0) {
+      this._drawWaterfallColumn(wfR, rawR, rawR.length, scaleChanged, "right");
     }
 
     if (this._config.show_levels && Array.isArray(msg.levels)) {
@@ -377,7 +430,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     }
   }
 
-  _drawWaterfallColumn(wf, rawBins, numBins, markTransition) {
+  _drawWaterfallColumn(wf, rawBins, numBins, markTransition, direction = "left") {
     const ctx = wf.getContext("2d");
     const w = wf.width;
     const h = wf.height;
@@ -385,14 +438,20 @@ class HQPlayerSpectrogramCard extends HTMLElement {
 
     if (w <= colW || h <= 0) return;
 
-    // Shift existing spectrogram left by colW
-    ctx.drawImage(wf, colW, 0, w - colW, h, 0, 0, w - colW, h);
+    if (direction === "right") {
+      // Shift existing spectrogram right by colW; newest column at x = 0
+      ctx.drawImage(wf, 0, 0, w - colW, h, colW, 0, w - colW, h);
+    } else {
+      // Shift existing spectrogram left by colW; newest column at x = w - colW
+      ctx.drawImage(wf, colW, 0, w - colW, h, 0, 0, w - colW, h);
+    }
 
     if (!this._columnImg || this._columnImg.height !== h) {
       this._columnImg = ctx.createImageData(colW, h);
     }
     const imgData = this._columnImg;
     const data = imgData.data;
+    const lut = (PALETTES[this._config.palette] || PALETTES.hqplayer).lut;
 
     // y = 0 is top (highest frequency), y = h - 1 is bottom (lowest frequency)
     for (let y = 0; y < h; y++) {
@@ -403,9 +462,9 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       );
       const q = rawBins.charCodeAt(binIdx);
       const lutOff = q * 4;
-      const r = COLOR_LUT[lutOff];
-      const g = COLOR_LUT[lutOff + 1];
-      const b = COLOR_LUT[lutOff + 2];
+      const r = lut[lutOff];
+      const g = lut[lutOff + 1];
+      const b = lut[lutOff + 2];
 
       for (let x = 0; x < colW; x++) {
         const p = (y * colW + x) * 4;
@@ -423,24 +482,80 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       }
     }
 
-    ctx.putImageData(imgData, w - colW, 0);
+    ctx.putImageData(imgData, direction === "right" ? 0 : w - colW, 0);
   }
 
   _drawAxisOverlay() {
-    const ov = this.shadowRoot.querySelector(".overlay");
+    const overlays = [
+      this.shadowRoot.querySelector(".overlay-l"),
+      this.shadowRoot.querySelector(".overlay-r"),
+    ].filter(Boolean);
     const yAxis = this.shadowRoot.querySelector(".y-axis");
-    if (!ov) return;
-    const ctx = ov.getContext("2d");
-    const w = ov.width;
-    const h = ov.height;
-    ctx.clearRect(0, 0, w, h);
+    if (!overlays.length) return;
+
+    for (const ov of overlays) {
+      ov.getContext("2d").clearRect(0, 0, ov.width, ov.height);
+    }
     if (yAxis) yAxis.innerHTML = "";
 
     const bw = this._lastBw;
     if (!bw || bw <= 0) return;
 
+    const h = overlays[0].height;
     const scale = this._lastScale || "log";
     const minFreq = this._lastMinFreq || (scale === "log" ? 20 : 0);
+    const toY = (freq) => {
+      const normY =
+        scale === "log"
+          ? Math.log(freq / minFreq) / Math.log(bw / minFreq)
+          : freq / bw;
+      return Math.round((1 - normY) * (h - 1));
+    };
+
+    if (yAxis) {
+      const maxEl = document.createElement("span");
+      maxEl.className = "y-tick max";
+      maxEl.textContent = `${formatFreq(bw)}Hz`;
+      yAxis.appendChild(maxEl);
+    }
+
+    // Nyquist markers (base rate in red, 2x/4x sub-band in yellow)
+    const nyquistYs = [];
+    const sr = bw * 2;
+    const is44 = Math.abs(sr / 44100 - Math.round(sr / 44100)) < 0.02;
+    const baseNyq = is44 ? 22050 : 24000;
+    if (this._config.show_nyquist && bw > baseNyq * 1.05) {
+      const markers = [{ freq: baseNyq, cls: "nyquist-base", color: "rgba(255, 72, 72, 0.85)", dash: [4, 3] }];
+      for (const mult of [2, 4]) {
+        const f = baseNyq * mult;
+        if (f < bw * 0.96) {
+          markers.push({ freq: f, cls: "nyquist-sub", color: "rgba(255, 213, 79, 0.65)", dash: [4, 4] });
+        }
+      }
+      for (const m of markers) {
+        const y = toY(m.freq);
+        if (y < 14 || y > h - 8) continue;
+        nyquistYs.push(y);
+        for (const ov of overlays) {
+          const ctx = ov.getContext("2d");
+          ctx.strokeStyle = m.color;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(m.dash);
+          ctx.beginPath();
+          ctx.moveTo(0, y + 0.5);
+          ctx.lineTo(ov.width, y + 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (yAxis) {
+          const tickEl = document.createElement("span");
+          tickEl.className = `y-tick ${m.cls}`;
+          tickEl.style.top = `${y}px`;
+          tickEl.textContent = formatFreq(m.freq);
+          yAxis.appendChild(tickEl);
+        }
+      }
+    }
 
     let ticks = [];
     if (scale === "log") {
@@ -462,32 +577,21 @@ class HQPlayerSpectrogramCard extends HTMLElement {
       }
     }
 
-    if (yAxis) {
-      const maxEl = document.createElement("span");
-      maxEl.className = "y-tick max";
-      maxEl.textContent = `${formatFreq(bw)}Hz`;
-      yAxis.appendChild(maxEl);
-    }
-
     for (const freq of ticks) {
-      let normY = 0;
-      if (scale === "log") {
-        normY = Math.log(freq / minFreq) / Math.log(bw / minFreq);
-      } else {
-        normY = freq / bw;
-      }
-      const y = Math.round((1 - normY) * (h - 1));
+      const y = toY(freq);
       if (y < 18 || y > h - 8) continue;
 
-      // Subtle horizontal gridline
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(w, y + 0.5);
-      ctx.stroke();
+      for (const ov of overlays) {
+        const ctx = ov.getContext("2d");
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, y + 0.5);
+        ctx.lineTo(ov.width, y + 0.5);
+        ctx.stroke();
+      }
 
-      if (yAxis) {
+      if (yAxis && !nyquistYs.some((ny) => Math.abs(ny - y) < 12)) {
         const tickEl = document.createElement("span");
         tickEl.className = "y-tick";
         tickEl.style.top = `${y}px`;
@@ -642,8 +746,8 @@ class HQPlayerSpectrogramCard extends HTMLElement {
         }
         .spec-row {
           display: grid;
-          grid-template-columns: 44px 1fr;
-          gap: 6px;
+          grid-template-columns: 1fr 48px 1fr;
+          gap: 4px;
           align-items: stretch;
         }
         .y-axis {
@@ -653,7 +757,9 @@ class HQPlayerSpectrogramCard extends HTMLElement {
         }
         .y-tick {
           position: absolute;
+          left: 0;
           right: 0;
+          text-align: center;
           font-size: 10px;
           line-height: 1;
           color: var(--secondary-text-color);
@@ -667,13 +773,36 @@ class HQPlayerSpectrogramCard extends HTMLElement {
           font-weight: 600;
           color: var(--primary-text-color);
         }
+        .y-tick.nyquist-base {
+          color: #ff6b6b;
+          font-weight: 700;
+        }
+        .y-tick.nyquist-sub {
+          color: #ffd54f;
+          font-weight: 600;
+        }
         .canvas-wrap {
           position: relative;
           width: 100%;
           height: ${this._config.height}px;
           border-radius: 8px;
           overflow: hidden;
-          background: rgb(4, 3, 14);
+          background: ${(PALETTES[this._config.palette] || PALETTES.hqplayer).bg};
+        }
+        .ch-tag {
+          position: absolute;
+          top: 4px;
+          font-size: 10px;
+          font-weight: 700;
+          color: rgba(255, 255, 255, 0.55);
+          pointer-events: none;
+          z-index: 2;
+        }
+        .ch-tag.left {
+          left: 6px;
+        }
+        .ch-tag.right {
+          right: 6px;
         }
         .canvas-wrap canvas {
           position: absolute;
@@ -779,10 +908,16 @@ class HQPlayerSpectrogramCard extends HTMLElement {
           </div>
         </div>
         <div class="spec-row">
+          <div class="canvas-wrap wrap-l">
+            <canvas class="waterfall-l"></canvas>
+            <canvas class="overlay-l overlay"></canvas>
+            <span class="ch-tag left">L</span>
+          </div>
           <div class="y-axis"></div>
-          <div class="canvas-wrap">
-            <canvas class="waterfall"></canvas>
-            <canvas class="overlay"></canvas>
+          <div class="canvas-wrap wrap-r">
+            <canvas class="waterfall-r"></canvas>
+            <canvas class="overlay-r overlay"></canvas>
+            <span class="ch-tag right">R</span>
           </div>
         </div>
         ${

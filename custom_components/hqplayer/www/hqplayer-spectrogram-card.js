@@ -70,7 +70,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._config = {
-      title: "HQPlayer Spectrum",
+      title: "HQPlayer Spectrogram",
       scale: "auto",
       fps: 15,
       bins: 192,
@@ -98,7 +98,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
   static getStubConfig() {
     return {
       type: "custom:hqplayer-spectrogram-card",
-      title: "HQPlayer Spectrum",
+      title: "HQPlayer Spectrogram",
       scale: "auto",
       show_levels: true,
     };
@@ -107,7 +107,7 @@ class HQPlayerSpectrogramCard extends HTMLElement {
   setConfig(config) {
     if (!config) throw new Error("Invalid configuration");
     this._config = {
-      title: config.title ?? "HQPlayer Spectrum",
+      title: config.title ?? "HQPlayer Spectrogram",
       entry_id: config.entry_id || undefined,
       scale: SCALE_CYCLE.includes(config.scale) ? config.scale : "auto",
       fps: Math.min(30, Math.max(1, Number(config.fps ?? 15))),

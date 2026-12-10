@@ -66,6 +66,15 @@ class HQPlayerApplyButton(HQPlayerEntity, ButtonEntity):
         super().__init__(coordinator, entry_id, "apply")
 
     @property
+    def available(self) -> bool:
+        """Return True only when online, not busy, and pending changes exist."""
+        return (
+            super().available
+            and not self.coordinator.busy
+            and bool(self.coordinator.pending_changes)
+        )
+
+    @property
     def extra_state_attributes(self) -> dict[str, bool]:
         """Expose whether Apply is enabled (pending changes exist and not busy)."""
         return {

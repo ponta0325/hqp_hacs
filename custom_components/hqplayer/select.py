@@ -115,6 +115,13 @@ class HQPlayerSelect(HQPlayerEntity, SelectEntity):
         return super().available and not self.coordinator.busy
 
     @property
+    def icon(self) -> str | None:
+        """Return an edit indicator icon while a change is pending Apply."""
+        if self.entity_description.key in self.coordinator.pending_changes:
+            return "mdi:circle-edit-outline"
+        return self.entity_description.icon
+
+    @property
     def options(self) -> list[str]:
         """Return dynamic list of available options."""
         if self.coordinator.data is None:

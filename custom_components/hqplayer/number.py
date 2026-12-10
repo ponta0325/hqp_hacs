@@ -44,8 +44,13 @@ class HQPlayerVolumeNumber(HQPlayerEntity, NumberEntity):
 
     @property
     def available(self) -> bool:
-        """Return False only when coordinator is busy or offline."""
-        return super().available and not self.coordinator.busy
+        """Return True when online, not busy, and volume control is enabled."""
+        return (
+            super().available
+            and not self.coordinator.busy
+            and self.coordinator.data is not None
+            and self.coordinator.data.volume_enabled
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, bool]:

@@ -32,7 +32,7 @@ type: custom:hqplayer-status-card
 ### Spectrogram & Level Meter Card
 ```yaml
 type: custom:hqplayer-spectrogram-card
-title: HQPlayer Spectrum
+title: HQPlayer Spectrogram
 scale: auto        # auto (log <= 48kHz, linear > 48kHz), log, or linear
 fps: 15            # 1..30
 bins: 192          # 32..512
@@ -43,12 +43,12 @@ show_levels: true  # Show L/R Peak & RMS level meters
 ```
 
 ## Dashboard Template Generator (Status + Spectrogram | Controls)
-To generate a complete Home Assistant **Sections** dashboard (left column: `Status & Spectrum`, right column: `Controls` on desktop/tablet, stacked on mobile) with your actual entity IDs automatically filled in:
+To generate a complete Home Assistant **Sections** dashboard (left column: `Status & Spectrogram`, right column: `Controls` on desktop/tablet, stacked on mobile) with your actual entity IDs automatically filled in:
 1. Paste the following snippet into Home Assistant **Developer Tools -> Template**.
 2. Copy the generated YAML and paste it into a dashboard's **Edit -> Raw configuration editor** (for example, after creating a new empty dashboard).
 
 ```jinja2
-{%- set ents = states | selectattr('attributes.friendly_name', 'defined') | map(attribute='entity_id') | list -%}
+{%- set ents = integration_entities('hqplayer') | list -%}
 {%- set cfg_profile = ents | select('match', '^select\..*_configuration_profile$') | first | default('') -%}
 {%- set mode = ents | select('match', '^select\..*_output_mode$') | first | default('select.hqplayer_output_mode') -%}
 {%- set f1x = ents | select('match', '^select\..*_filter_1x$') | first | default('select.hqplayer_filter_1x') -%}
@@ -57,6 +57,7 @@ To generate a complete Home Assistant **Sections** dashboard (left column: `Stat
 {%- set matrix = ents | select('match', '^select\..*_matrix_profile$') | first | default('select.hqplayer_matrix_profile') -%}
 {%- set junk = ents | select('match', '^select\..*_playback_filter$') | first | default('select.hqplayer_playback_filter') -%}
 {%- set vol = ents | select('match', '^number\..*_volume$') | first | default('number.hqplayer_volume') -%}
+{%- set refresh_btn = ents | select('match', '^button\..*_refresh$') | first | default('button.hqplayer_refresh') -%}
 {%- set apply_btn = ents | select('match', '^button\..*_apply$') | first | default('button.hqplayer_apply') -%}
 views:
   - title: HQPlayer
@@ -67,19 +68,19 @@ views:
       - type: grid
         cards:
           - type: heading
-            heading: Status & Spectrum
+            heading: Status & Spectrogram
             icon: mdi:waveform
           - type: custom:hqplayer-status-card
             grid_options:
               columns: full
           - type: custom:hqplayer-spectrogram-card
-            title: HQPlayer Spectrum
+            title: HQPlayer Spectrogram
             scale: auto
             fps: 15
-            bins: 192
+            bins: 384
             min_db: -120
             max_db: 0
-            height: 240
+            height: 360
             show_levels: true
             grid_options:
               columns: full
@@ -88,10 +89,22 @@ views:
           - type: heading
             heading: Controls
             icon: mdi:tune-vertical
+            badges:
+              - type: button
+                icon: mdi:refresh
+                text: Refresh
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: {{ refresh_btn }}
+          - type: heading
+            heading: Instant
+            heading_style: subtitle
           {%- if cfg_profile %}
           - type: tile
             entity: {{ cfg_profile }}
-            name: Profile (Instant)
+            name: Profile
             icon: mdi:cog-outline
             hide_state: true
             vertical: false
@@ -103,7 +116,7 @@ views:
           {%- endif %}
           - type: tile
             entity: {{ mode }}
-            name: Output Mode (Instant)
+            name: Output Mode
             icon: mdi:swap-horizontal
             hide_state: true
             vertical: false
@@ -112,6 +125,23 @@ views:
               columns: full
             features:
               - type: select-options
+          - type: tile
+            entity: {{ vol }}
+            name: Volume
+            vertical: false
+            features_position: inline
+            grid_options:
+              columns: full
+            features:
+              - type: numeric-input
+                style: slider
+            visibility:
+              - condition: state
+                entity: {{ vol }}
+                state_not: unavailable
+          - type: heading
+            heading: Staged (Press Apply)
+            heading_style: subtitle
           - type: tile
             entity: {{ f1x }}
             name: Filter 1x
@@ -122,11 +152,6 @@ views:
               columns: full
             features:
               - type: select-options
-            card_mod:
-              style: |
-                ha-card {
-                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-                }
           - type: tile
             entity: {{ fnx }}
             name: Filter Nx
@@ -137,11 +162,6 @@ views:
               columns: full
             features:
               - type: select-options
-            card_mod:
-              style: |
-                ha-card {
-                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-                }
           - type: tile
             entity: {{ shaper }}
             name: Shaper / Modulator
@@ -152,15 +172,9 @@ views:
               columns: full
             features:
               - type: select-options
-            card_mod:
-              style: |
-                ha-card {
-                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-                }
           - type: tile
             entity: {{ matrix }}
             name: Matrix
-            icon: mdi:equalizer
             hide_state: true
             vertical: false
             features_position: inline
@@ -168,15 +182,9 @@ views:
               columns: full
             features:
               - type: select-options
-            card_mod:
-              style: |
-                ha-card {
-                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-                }
           - type: tile
             entity: {{ junk }}
             name: Playback Filter
-            icon: mdi:filter-outline
             hide_state: true
             vertical: false
             features_position: inline
@@ -184,48 +192,22 @@ views:
               columns: full
             features:
               - type: select-options
-            card_mod:
-              style: |
-                ha-card {
-                  {{ '{% if is_state_attr(config.entity, \'pending\', true) %}--primary-text-color: #ffd54f;{% endif %}' }}
-                }
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: {{ vol }}
-                attribute: enabled
-                state: true
-            card:
-              type: tile
-              entity: {{ vol }}
-              name: Volume
-              vertical: false
-              features_position: inline
-              grid_options:
-                columns: full
-              features:
-                - type: numeric-input
-                  style: slider
           - type: tile
             entity: {{ apply_btn }}
-            name: ""
+            name: Apply
+            color: blue
             hide_state: true
-            vertical: true
+            vertical: false
             tap_action:
-              action: toggle
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: {{ apply_btn }}
             icon_tap_action:
-              action: none
-            features_position: bottom
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: {{ apply_btn }}
             grid_options:
               columns: full
-            card_mod:
-              style: |
-                ha-card {
-                  {{ '{% if is_state_attr(config.entity, \'enabled\', true) %}' }}
-                    background: rgba(33, 150, 243, 0.25) !important;
-                    border-color: #2196f3 !important;
-                  {{ '{% else %}' }}
-                    opacity: 0.4;
-                  {{ '{% endif %}' }}
-                }
 ```

@@ -86,7 +86,7 @@ async def async_setup_entry(
     """Set up HQPlayer select entities."""
     coordinator = entry.runtime_data
     descriptions: list[HQPlayerSelectDescription] = list(SELECT_DESCRIPTIONS)
-    if coordinator.web_client is not None and coordinator.web_client.configured:
+    if coordinator.hqptuner_client is not None and coordinator.hqptuner_client.configured:
         descriptions.append(CONFIG_PROFILE_DESCRIPTION)
     async_add_entities(
         HQPlayerSelect(coordinator, entry.entry_id, description)

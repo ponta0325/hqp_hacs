@@ -30,14 +30,22 @@ from .api import HQPlayerClient, HQPlayerConnectionError
 from .const import (
     CONF_ALLOWED_FILTERS,
     CONF_ALLOWED_SHAPERS,
+    CONF_HQPTUNER_PASSWORD,
+    CONF_HQPTUNER_PORT,
+    CONF_HQPTUNER_URL,
+    CONF_HQPTUNER_USERNAME,
     CONF_WEB_PASSWORD,
-    CONF_WEB_PORT,
     CONF_WEB_USERNAME,
+    DEFAULT_HQPTUNER_PORT,
     DEFAULT_PORT,
-    DEFAULT_WEB_PORT,
     DOMAIN,
 )
-from .web_api import HQPlayerWebAuthError, HQPlayerWebClient, HQPlayerWebError
+from .web_api import (
+    HQPTunerAuthError,
+    HQPTunerClient,
+    HQPTunerError,
+    build_hqptuner_base_url,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,26 +122,31 @@ class HQPlayerOptionsFlow(OptionsFlow):
         flat_data: dict[str, Any] | None = None
 
         if user_input is not None:
-            web_sec = user_input.get("web_section", {})
-            web_port = int(web_sec.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))
-            web_user = str(web_sec.get(CONF_WEB_USERNAME, "")).strip()
-            web_pass = str(web_sec.get(CONF_WEB_PASSWORD, ""))
+            tuner_sec = user_input.get("hqptuner_section", {})
+            tuner_url = str(tuner_sec.get(CONF_HQPTUNER_URL, "")).strip()
+            tuner_port = int(tuner_sec.get(CONF_HQPTUNER_PORT, DEFAULT_HQPTUNER_PORT))
+            tuner_user = str(tuner_sec.get(CONF_HQPTUNER_USERNAME, "")).strip()
+            tuner_pass = str(tuner_sec.get(CONF_HQPTUNER_PASSWORD, ""))
 
-            if web_user:
-                host = self.config_entry.data[CONF_HOST]
-                web_client = HQPlayerWebClient(
-                    host=host,
-                    port=web_port,
-                    username=web_user,
-                    password=web_pass,
-                    session=async_get_clientsession(self.hass),
-                )
+            if tuner_url:
                 try:
-                    await web_client.get_profiles()
-                except HQPlayerWebAuthError:
-                    errors["base"] = "web_auth_failed"
-                except HQPlayerWebError:
-                    errors["base"] = "web_cannot_connect"
+                    build_hqptuner_base_url(tuner_url, tuner_port)
+                except ValueError:
+                    errors["base"] = "hqptuner_invalid_url"
+                else:
+                    tuner_client = HQPTunerClient(
+                        url=tuner_url,
+                        port=tuner_port,
+                        username=tuner_user,
+                        password=tuner_pass,
+                        session=async_get_clientsession(self.hass),
+                    )
+                    try:
+                        await tuner_client.get_profiles()
+                    except HQPTunerAuthError:
+                        errors["base"] = "hqptuner_auth_failed"
+                    except HQPTunerError:
+                        errors["base"] = "hqptuner_cannot_connect"
 
             flat_data = {
                 CONF_ALLOWED_FILTERS: user_input.get("filters_section", {}).get(
@@ -142,9 +155,10 @@ class HQPlayerOptionsFlow(OptionsFlow):
                 CONF_ALLOWED_SHAPERS: user_input.get("shapers_section", {}).get(
                     CONF_ALLOWED_SHAPERS, []
                 ),
-                CONF_WEB_PORT: web_port,
-                CONF_WEB_USERNAME: web_user,
-                CONF_WEB_PASSWORD: web_pass,
+                CONF_HQPTUNER_URL: tuner_url,
+                CONF_HQPTUNER_PORT: tuner_port,
+                CONF_HQPTUNER_USERNAME: tuner_user,
+                CONF_HQPTUNER_PASSWORD: tuner_pass,
             }
             if not errors:
                 return self.async_create_entry(title="", data=flat_data)
@@ -158,9 +172,22 @@ class HQPlayerOptionsFlow(OptionsFlow):
         source = flat_data if flat_data is not None else self.config_entry.options
         current_filters: list[str] = list(source.get(CONF_ALLOWED_FILTERS, []))
         current_shapers: list[str] = list(source.get(CONF_ALLOWED_SHAPERS, []))
-        current_web_port: int = int(source.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))
-        current_web_user: str = str(source.get(CONF_WEB_USERNAME, ""))
-        current_web_pass: str = str(source.get(CONF_WEB_PASSWORD, ""))
+        host = self.config_entry.data[CONF_HOST]
+        if CONF_HQPTUNER_URL in source:
+            current_tuner_url = str(source.get(CONF_HQPTUNER_URL, ""))
+        elif source.get(CONF_WEB_USERNAME):
+            current_tuner_url = f"http://{host}"
+        else:
+            current_tuner_url = ""
+        current_tuner_port: int = int(
+            source.get(CONF_HQPTUNER_PORT, DEFAULT_HQPTUNER_PORT)
+        )
+        current_tuner_user: str = str(
+            source.get(CONF_HQPTUNER_USERNAME, source.get(CONF_WEB_USERNAME, ""))
+        )
+        current_tuner_pass: str = str(
+            source.get(CONF_HQPTUNER_PASSWORD, source.get(CONF_WEB_PASSWORD, ""))
+        )
 
         filter_options = list(dict.fromkeys([*all_filters, *current_filters]))
         shaper_options = list(dict.fromkeys([*all_shapers, *current_shapers]))
@@ -201,20 +228,24 @@ class HQPlayerOptionsFlow(OptionsFlow):
                     ),
                     {"collapsed": True},
                 ),
-                vol.Required("web_section"): section(
+                vol.Required("hqptuner_section"): section(
                     vol.Schema(
                         {
                             vol.Optional(
-                                CONF_WEB_PORT,
-                                default=current_web_port,
-                            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
-                            vol.Optional(
-                                CONF_WEB_USERNAME,
-                                default=current_web_user,
+                                CONF_HQPTUNER_URL,
+                                default=current_tuner_url,
                             ): str,
                             vol.Optional(
-                                CONF_WEB_PASSWORD,
-                                default=current_web_pass,
+                                CONF_HQPTUNER_PORT,
+                                default=current_tuner_port,
+                            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+                            vol.Optional(
+                                CONF_HQPTUNER_USERNAME,
+                                default=current_tuner_user,
+                            ): str,
+                            vol.Optional(
+                                CONF_HQPTUNER_PASSWORD,
+                                default=current_tuner_pass,
                             ): TextSelector(
                                 TextSelectorConfig(type=TextSelectorType.PASSWORD)
                             ),

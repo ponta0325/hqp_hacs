@@ -36,20 +36,22 @@
               "allowed_shapers": "表示するモジュレーター"
             }
           },
-          "web_section": {
-            "name": "Web UI（ポート 8088 設定プロファイル切替）",
+          "hqptuner_section": {
+            "name": "HQPTuner（設定プロファイル切替）",
             "data": {
-              "web_port": "Web UI ポート",
-              "web_username": "ユーザー名",
-              "web_password": "パスワード"
+              "hqptuner_url": "HQPTuner URL またはホスト（空欄で無効）",
+              "hqptuner_port": "HQPTuner ポート（デフォルト 8092）",
+              "hqptuner_username": "ユーザー名（任意）",
+              "hqptuner_password": "パスワード（任意）"
             }
           }
         }
       }
     },
     "error": {
-      "web_auth_failed": "HQPlayer Web UI の認証に失敗しました",
-      "web_cannot_connect": "HQPlayer Web UI に接続できませんでした"
+      "hqptuner_invalid_url": "HQPTuner の URL またはホストが不正です",
+      "hqptuner_auth_failed": "HQPTuner の認証に失敗しました",
+      "hqptuner_cannot_connect": "HQPTuner に接続できませんでした"
     }
   }
 }

@@ -10,16 +10,16 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPlaye
 - **Real-time Spectrogram & L/R Level Meter**: Custom Lovelace card (`custom:hqplayer-spectrogram-card`) streaming FFT spectrum and Peak/RMS levels on demand from HQPlayer TCP port 4322 (`control_port + 1`) via Home Assistant WebSocket API.
 - **Live Status Card**: Custom Lovelace card (`custom:hqplayer-status-card`) showing State, Limits / Apod, Input/Output formats, and active Filter & Modulator.
 - **Entities**:
-  - `select`: Filter 1x, Filter Nx, Shaper / Modulator, Output Mode, Sample Rate, Matrix Profile, Playback Filter, Configuration Profile (optional, via Port 8088)
+  - `select`: Filter 1x, Filter Nx, Shaper / Modulator, Output Mode, Sample Rate, Matrix Profile, Playback Filter, Configuration Profile (optional, via HQPTuner Port 8092)
   - `number`: Volume (dB)
-  - `sensor`: Playback State, Input Sample Rate, Output Sample Rate, Input Format, Output Format, Active Filter, Active Shaper, Apodization Count, Clips Count
+  - `sensor`: Playback State, Input Sample Rate, Output Sample Rate, Input Format, Output Format, Active Filter, Active Shaper, Apodization Count, Clips Count, Configuration Profile
   - `button`: Refresh, Apply
 
 ## Installation (HACS)
 1. Add this repository as a custom repository in HACS (Category: **Integration**).
 2. Install **HQPlayer** and restart Home Assistant.
 3. Go to **Settings -> Devices & Services -> Add Integration -> HQPlayer** and enter your HQPlayer host and port (`4321`).
-4. *(Optional)* To enable **Configuration Profile** switching via HQPlayer Embedded Web UI (Port `8088`), click **Configure** on the HQPlayer integration and enter your Web UI port (`8088`), username, and password under **Web UI**.
+4. *(Optional)* To enable **Configuration Profile** switching via **HQPTuner** (default Port `8092`), click **Configure** on the HQPlayer integration and enter your HQPTuner URL/host, port (`8092`), and optional username/password (needed only for login-gated HQPTuner builds) under **HQPTuner**.
 
 ## Custom Cards (Status & Spectrogram)
 The integration automatically serves `/hqplayer_files/hqplayer-status-card.js` and `/hqplayer_files/hqplayer-spectrogram-card.js` via `add_extra_js_url` (compatible with both Storage and YAML dashboards). After installing or updating, restart Home Assistant and perform a browser hard reload (cache clear).
@@ -52,6 +52,7 @@ To generate a complete Home Assistant **Sections** dashboard (left column: `Stat
 ```jinja2
 {%- set ents = integration_entities('hqplayer') | list -%}
 {%- set cfg_profile = ents | select('match', '^select\..*_configuration_profile$') | first | default('') -%}
+{%- set cfg_profile_sensor = ents | select('match', '^sensor\..*_configuration_profile$') | first | default('') -%}
 {%- set mode = ents | select('match', '^select\..*_output_mode$') | first | default('select.hqplayer_output_mode') -%}
 {%- set f1x = ents | select('match', '^select\..*_filter_1x$') | first | default('select.hqplayer_filter_1x') -%}
 {%- set fnx = ents | select('match', '^select\..*_filter_nx$') | first | default('select.hqplayer_filter_nx') -%}
@@ -72,6 +73,14 @@ views:
           - type: heading
             heading: Status & Spectrogram
             icon: mdi:waveform
+          {%- if cfg_profile_sensor %}
+            badges:
+              - type: entity
+                entity: {{ cfg_profile_sensor }}
+                icon: mdi:cog-outline
+                show_state: true
+                show_icon: true
+          {%- endif %}
           - type: custom:hqplayer-status-card
             grid_options:
               columns: full

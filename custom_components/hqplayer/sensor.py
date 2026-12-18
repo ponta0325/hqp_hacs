@@ -104,6 +104,12 @@ SENSOR_DESCRIPTIONS: tuple[HQPlayerSensorDescription, ...] = (
         icon="mdi:waveform",
         value_fn=lambda s: s.active_shaper,
     ),
+    HQPlayerSensorDescription(
+        key="config_profile",
+        name="Configuration Profile",
+        icon="mdi:cog-outline",
+        value_fn=lambda s: s.config_profile,
+    ),
 )
 
 

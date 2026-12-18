@@ -36,20 +36,22 @@
               "allowed_shapers": "Displayed modulators"
             }
           },
-          "web_section": {
-            "name": "Web UI (Port 8088 Configuration Profiles)",
+          "hqptuner_section": {
+            "name": "HQPTuner (Configuration Profiles)",
             "data": {
-              "web_port": "Web UI Port",
-              "web_username": "Username",
-              "web_password": "Password"
+              "hqptuner_url": "HQPTuner URL or Host (leave blank to disable)",
+              "hqptuner_port": "HQPTuner Port (default 8092)",
+              "hqptuner_username": "Username (optional)",
+              "hqptuner_password": "Password (optional)"
             }
           }
         }
       }
     },
     "error": {
-      "web_auth_failed": "HQPlayer Web UI authentication failed",
-      "web_cannot_connect": "Failed to connect to HQPlayer Web UI"
+      "hqptuner_invalid_url": "Invalid HQPTuner URL or host",
+      "hqptuner_auth_failed": "HQPTuner authentication failed",
+      "hqptuner_cannot_connect": "Failed to connect to HQPTuner"
     }
   }
 }

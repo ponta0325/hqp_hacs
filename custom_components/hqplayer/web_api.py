@@ -1,221 +1,309 @@
-"""Async HTTP Digest client for HQPlayer Embedded Web UI (Port 8088, stdlib only)."""
+"""Async REST API client for HQPTuner (default Port 8092, stdlib only)."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import html
-import os
-import re
+from http.cookies import SimpleCookie
+import json
 from typing import Any
+from urllib.parse import urlsplit
 
-from .const import DEFAULT_CONFIG_PROFILE, DEFAULT_WEB_PORT
+from .const import DEFAULT_HQPTUNER_PORT
 
-_CHALLENGE_PAIR_RE = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|([^\s,]+))')
-_PROFILE_SELECT_RE = re.compile(
-    r'<select\b[^>]*\bname=["\']profile["\'][^>]*>(.*?)</select>',
-    re.S | re.I,
-)
-_OPTION_RE = re.compile(
-    r'<option\b[^>]*\bvalue=["\']([^"\']*)["\'][^>]*>(.*?)</option>',
-    re.S | re.I,
-)
+_LOGIN_COOKIE_NAME = "hqptuner_login"
 
 
-class HQPlayerWebError(Exception):
-    """Base exception for HQPlayer Web API errors."""
+class HQPTunerError(Exception):
+    """Base exception for HQPTuner REST API errors."""
 
 
-class HQPlayerWebAuthError(HQPlayerWebError):
-    """Raised when HTTP Digest authentication fails."""
+class HQPTunerAuthError(HQPTunerError):
+    """Raised when HQPTuner requires login or rejects credentials."""
 
 
-def parse_digest_challenge(auth_header: str) -> dict[str, str] | None:
-    """Parse WWW-Authenticate Digest header into key-value pairs."""
-    if not auth_header or not auth_header.lower().startswith("digest "):
-        return None
-    params: dict[str, str] = {}
-    for match in _CHALLENGE_PAIR_RE.finditer(auth_header[7:]):
-        key = match.group(1).lower()
-        val = match.group(2) if match.group(2) is not None else match.group(3)
-        params[key] = val
-    if "realm" not in params or "nonce" not in params:
-        return None
-    return params
-
-
-def build_digest_header(
-    username: str,
-    password: str,
-    method: str,
-    uri: str,
-    challenge: dict[str, str],
-    nc: str = "00000001",
-    cnonce: str | None = None,
+def build_hqptuner_base_url(
+    url: str, port: int | None = DEFAULT_HQPTUNER_PORT
 ) -> str:
-    """Build an HTTP Digest Authorization header (MD5 or SHA-256, qop=auth or legacy)."""
-    realm = challenge["realm"]
-    nonce = challenge["nonce"]
-    algorithm = challenge.get("algorithm", "MD5").upper()
-    qop_raw = challenge.get("qop", "")
-    qop_opts = [q.strip().lower() for q in qop_raw.split(",") if q.strip()]
-    use_auth = "auth" in qop_opts
+    """Normalize an HQPTuner host/URL and optional port into a base URL."""
+    raw = url.strip()
+    if not raw:
+        raise ValueError("HQPTuner URL must not be empty")
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        raise ValueError(f"HQPTuner URL contains invalid whitespace: {url!r}")
 
-    if algorithm == "SHA-256":
-        hash_fn = hashlib.sha256
+    if "://" not in raw:
+        if raw.count(":") > 1 and not raw.startswith("["):
+            raw = f"[{raw}]"
+        raw = f"http://{raw}"
+
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported HQPTuner URL scheme: {parsed.scheme!r}")
+
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError(f"HQPTuner URL is missing a hostname: {url!r}")
+
+    parsed_port = parsed.port
+    if parsed_port is None and port is not None:
+        effective_port = int(port)
+        if not 1 <= effective_port <= 65535:
+            raise ValueError(f"Invalid HQPTuner port: {port!r}")
     else:
-        hash_fn = hashlib.md5
+        effective_port = parsed_port
 
-    def _h(data: str) -> str:
-        return hash_fn(data.encode("utf-8")).hexdigest()
-
-    ha1 = _h(f"{username}:{realm}:{password}")
-    ha2 = _h(f"{method.upper()}:{uri}")
-
-    if cnonce is None:
-        cnonce = os.urandom(8).hex()
-
-    if use_auth:
-        response = _h(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}")
-    else:
-        response = _h(f"{ha1}:{nonce}:{ha2}")
-
-    parts = [
-        f'username="{username}"',
-        f'realm="{realm}"',
-        f'nonce="{nonce}"',
-        f'uri="{uri}"',
-        f'algorithm={algorithm}',
-        f'response="{response}"',
-    ]
-    if use_auth:
-        parts.append("qop=auth")
-        parts.append(f"nc={nc}")
-        parts.append(f'cnonce="{cnonce}"')
-    if "opaque" in challenge:
-        parts.append(f'opaque="{challenge["opaque"]}"')
-
-    return "Digest " + ", ".join(parts)
+    host_part = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = (
+        f"{host_part}:{effective_port}" if effective_port is not None else host_part
+    )
+    base_path = parsed.path.rstrip("/")
+    return f"{scheme}://{netloc}{base_path}"
 
 
-def parse_profiles_from_html(body: str) -> list[str]:
-    """Extract configuration profile names from HQPlayer /config HTML."""
-    select_match = _PROFILE_SELECT_RE.search(body)
-    if not select_match:
-        return []
+def parse_profiles_from_config(payload: dict[str, Any]) -> tuple[list[str], str | None]:
+    """Extract (profiles, active_profile) from HQPTuner GET /api/config JSON."""
+    if not isinstance(payload, dict):
+        return [], None
+    data = payload["data"] if isinstance(payload.get("data"), dict) else payload
+    if not isinstance(data, dict):
+        return [], None
+
+    profiles_obj = data.get("profiles")
+    options = (
+        profiles_obj.get("options", []) if isinstance(profiles_obj, dict) else []
+    )
     profiles: list[str] = []
-    for opt_match in _OPTION_RE.finditer(select_match.group(1)):
-        raw_val = html.unescape(opt_match.group(1))
-        name = DEFAULT_CONFIG_PROFILE if raw_val == "" else raw_val
-        if name not in profiles:
-            profiles.append(name)
-    return profiles
+    if isinstance(options, list):
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            name = str(opt.get("value", "")).strip()
+            if name and name not in profiles:
+                profiles.append(name)
+
+    active_raw = data.get("active")
+    if active_raw is None and isinstance(profiles_obj, dict):
+        active_raw = profiles_obj.get("value")
+    active = str(active_raw).strip() if active_raw is not None else ""
+    active_name: str | None = active or None
+    if active_name and active_name not in profiles:
+        profiles.append(active_name)
+
+    return profiles, active_name
 
 
-class HQPlayerWebClient:
-    """Async HTTP Digest client for HQPlayer Embedded Web UI (Port 8088)."""
+def _extract_login_cookie(resp: Any) -> str | None:
+    """Extract hqptuner_login cookie value from an aiohttp-like response."""
+    cookies = getattr(resp, "cookies", None)
+    if cookies is not None:
+        morsel = cookies.get(_LOGIN_COOKIE_NAME)
+        if morsel is not None:
+            val = getattr(morsel, "value", str(morsel))
+            if val:
+                return str(val)
+
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+
+    raw_headers: list[str] = []
+    getall = getattr(headers, "getall", None)
+    if callable(getall):
+        raw_headers = list(getall("Set-Cookie", []))
+    else:
+        single = headers.get("Set-Cookie", "")
+        if single:
+            raw_headers = [single]
+
+    for header in raw_headers:
+        jar = SimpleCookie()
+        try:
+            jar.load(header)
+        except Exception:
+            continue
+        morsel = jar.get(_LOGIN_COOKIE_NAME)
+        if morsel is not None and morsel.value:
+            return morsel.value
+    return None
+
+
+def _extract_error_detail(body: str) -> str:
+    """Extract code/detail summary from an HQPTuner JSON error body."""
+    if not body:
+        return ""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return body.strip()[:200]
+    if not isinstance(parsed, dict):
+        return body.strip()[:200]
+    code = parsed.get("code")
+    detail = parsed.get("detail")
+    if code and detail:
+        return f"{code}: {detail}"
+    if detail:
+        return str(detail)
+    if code:
+        return str(code)
+    return ""
+
+
+class HQPTunerClient:
+    """Async HTTP client for HQPTuner REST API (default Port 8092)."""
 
     def __init__(
         self,
-        host: str,
-        port: int = DEFAULT_WEB_PORT,
+        url: str,
+        port: int | None = DEFAULT_HQPTUNER_PORT,
         username: str = "",
         password: str = "",
         session: Any = None,
         timeout: float = 10.0,
+        load_timeout: float = 60.0,
     ) -> None:
-        """Initialize the Web UI client."""
-        self.host = host
+        """Initialize the HQPTuner client."""
+        self.url = url
         self.port = port
         self.username = username
         self.password = password
         self._session = session
         self.timeout = timeout
+        self.load_timeout = load_timeout
+        self.base_url = build_hqptuner_base_url(self.url, self.port) if self.url else ""
+        self._login_cookie: str | None = None
 
     @property
     def configured(self) -> bool:
-        """Return True when Web UI credentials are configured."""
-        return bool(self.username)
+        """Return True when an HQPTuner base URL is configured."""
+        return bool(self.base_url)
 
-    async def _digest_request(
+    async def _send_once(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        timeout: float,
+    ) -> tuple[int, str, str | None]:
+        """Execute a single HTTP request with timeout and optional login cookie."""
+        if self._session is None:
+            raise HQPTunerError("HTTP client session is not initialized")
+
+        kwargs: dict[str, Any] = {"allow_redirects": False}
+        if self._login_cookie:
+            kwargs["headers"] = {"Cookie": f"{_LOGIN_COOKIE_NAME}={self._login_cookie}"}
+        if json_body is not None:
+            kwargs["json"] = json_body
+
+        async def _do_request() -> tuple[int, str, str | None]:
+            async with self._session.request(method, url, **kwargs) as resp:
+                body_text = await resp.text()
+                cookie = _extract_login_cookie(resp)
+                return resp.status, body_text, cookie
+
+        try:
+            return await asyncio.wait_for(_do_request(), timeout=timeout)
+        except Exception as err:
+            raise HQPTunerError(
+                f"Failed to connect to HQPTuner at {url}: {err}"
+            ) from err
+
+    async def _login(self) -> None:
+        """Authenticate against POST /api/login and store session cookie."""
+        if not self.username:
+            raise HQPTunerAuthError(
+                "HQPTuner requires authentication; configure username and password in Options"
+            )
+
+        login_url = f"{self.base_url}/api/login"
+        status, body, cookie = await self._send_once(
+            "POST",
+            login_url,
+            json_body={
+                "username": self.username,
+                "password": self.password,
+                "remember": False,
+            },
+            timeout=self.timeout,
+        )
+        if status in (401, 403):
+            detail = _extract_error_detail(body)
+            msg = f"HQPTuner login failed (HTTP {status})"
+            if detail:
+                msg += f": {detail}"
+            raise HQPTunerAuthError(msg)
+        if status >= 400:
+            detail = _extract_error_detail(body)
+            msg = f"POST /api/login returned HTTP {status}"
+            if detail:
+                msg += f": {detail}"
+            raise HQPTunerError(msg)
+        if not cookie:
+            raise HQPTunerAuthError(
+                "HQPTuner login succeeded without returning a session cookie"
+            )
+        self._login_cookie = cookie
+
+    async def _request_json(
         self,
         method: str,
         path: str,
-        data: dict[str, str] | None = None,
-    ) -> tuple[int, str]:
-        """Send an HTTP request with automatic HTTP Digest challenge-response."""
+        *,
+        json_body: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Send an HTTP request and parse JSON response, logging in on 401 once."""
         if self._session is None:
-            raise HQPlayerWebError("HTTP client session is not initialized")
+            raise HQPTunerError("HTTP client session is not initialized")
+        if not self.base_url:
+            raise HQPTunerError("HQPTuner URL is not configured")
 
-        url = f"http://{self.host}:{self.port}{path}"
-        kwargs: dict[str, Any] = {"allow_redirects": False}
-        if data is not None:
-            kwargs["data"] = data
-
-        async def _send_once(req_kwargs: dict[str, Any]) -> tuple[int, str, str]:
-            async with self._session.request(method, url, **req_kwargs) as resp:
-                body_text = await resp.text()
-                return resp.status, body_text, resp.headers.get("WWW-Authenticate", "")
-
-        try:
-            status, body, www_auth = await asyncio.wait_for(
-                _send_once(kwargs), timeout=self.timeout
-            )
-        except Exception as err:
-            raise HQPlayerWebError(
-                f"Failed to connect to HQPlayer Web UI at {url}: {err}"
-            ) from err
-
-        if status != 401:
-            return status, body
-
-        challenge = parse_digest_challenge(www_auth)
-        if challenge is None:
-            raise HQPlayerWebAuthError(
-                "HQPlayer Web UI rejected request without valid Digest challenge"
-            )
-
-        auth_header = build_digest_header(
-            self.username,
-            self.password,
-            method,
-            path,
-            challenge,
+        url = f"{self.base_url}{path}"
+        eff_timeout = self.timeout if timeout is None else timeout
+        status, body, _cookie = await self._send_once(
+            method, url, json_body=json_body, timeout=eff_timeout
         )
-        retry_kwargs = dict(kwargs)
-        retry_kwargs["headers"] = {"Authorization": auth_header}
+
+        if status == 401:
+            self._login_cookie = None
+            await self._login()
+            status, body, _cookie = await self._send_once(
+                method, url, json_body=json_body, timeout=eff_timeout
+            )
+            if status == 401:
+                raise HQPTunerAuthError(
+                    "HQPTuner rejected authenticated request (HTTP 401)"
+                )
+
+        if status >= 400:
+            detail = _extract_error_detail(body)
+            msg = f"{method} {path} returned HTTP {status}"
+            if detail:
+                msg += f": {detail}"
+            raise HQPTunerError(msg)
 
         try:
-            status2, body2, _ = await asyncio.wait_for(
-                _send_once(retry_kwargs), timeout=self.timeout
-            )
-        except Exception as err:
-            raise HQPlayerWebError(
-                f"Failed to connect to HQPlayer Web UI at {url}: {err}"
-            ) from err
+            parsed = json.loads(body)
+        except ValueError as err:
+            raise HQPTunerError(f"{method} {path} returned invalid JSON: {err}") from err
+        if not isinstance(parsed, dict):
+            raise HQPTunerError(f"{method} {path} returned non-object JSON payload")
+        return parsed
 
-        if status2 == 401:
-            raise HQPlayerWebAuthError(
-                "HTTP Digest authentication failed for HQPlayer Web UI"
-            )
-        return status2, body2
-
-    async def get_profiles(self) -> list[str]:
-        """Fetch available configuration profiles from GET /config."""
-        status, body = await self._digest_request("GET", "/config")
-        if status >= 400:
-            raise HQPlayerWebError(f"GET /config returned HTTP {status}")
-        return parse_profiles_from_html(body)
+    async def get_profiles(self) -> tuple[list[str], str | None]:
+        """Fetch available presets and active preset from GET /api/config."""
+        payload = await self._request_json("GET", "/api/config", timeout=self.timeout)
+        return parse_profiles_from_config(payload)
 
     async def load_profile(self, profile_name: str) -> None:
-        """Switch active HQPlayer configuration profile via POST /config/profile/load."""
-        form_val = "" if profile_name == DEFAULT_CONFIG_PROFILE else profile_name
-        status, _body = await self._digest_request(
+        """Switch active HQPTuner preset via POST /api/profile/load."""
+        name = profile_name.strip()
+        if not name:
+            raise HQPTunerError("Configuration profile name must not be empty")
+        await self._request_json(
             "POST",
-            "/config/profile/load",
-            data={"profile": form_val, "profile_name": ""},
+            "/api/profile/load",
+            json_body={"name": name},
+            timeout=self.load_timeout,
         )
-        if status >= 400:
-            raise HQPlayerWebError(
-                f"POST /config/profile/load returned HTTP {status}"
-            )

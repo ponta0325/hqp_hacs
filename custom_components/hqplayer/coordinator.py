@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 import logging
 import xml.etree.ElementTree as ET
 
@@ -13,7 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import HQPlayerClient, HQPlayerConnectionError, HQPlayerState
 from .const import DEFAULT_METER_PORT_OFFSET, DOMAIN
 from .meter import HQPlayerMeterManager
-from .web_api import HQPlayerWebClient, HQPlayerWebError
+from .web_api import HQPTunerClient, HQPTunerError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
         self,
         hass: HomeAssistant,
         client: HQPlayerClient,
-        web_client: HQPlayerWebClient | None = None,
+        hqptuner_client: HQPTunerClient | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -43,7 +44,7 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             update_interval=None,
         )
         self.client = client
-        self.web_client = web_client
+        self.hqptuner_client = hqptuner_client
         self.meter_manager = HQPlayerMeterManager(
             host=client.host,
             port=client.port + DEFAULT_METER_PORT_OFFSET,
@@ -192,14 +193,15 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             self.async_update_listeners()
 
     async def async_load_config_profile(self, profile_name: str) -> bool:
-        """Load an HQPlayer configuration profile via Port 8088 and refresh state."""
-        if self.web_client is None or not self.web_client.configured:
-            raise HQPlayerWebError("HQPlayer Web UI credentials are not configured")
+        """Load an HQPTuner configuration profile via REST API and refresh state."""
+        if self.hqptuner_client is None or not self.hqptuner_client.configured:
+            raise HQPTunerError("HQPTuner is not configured")
 
         async def _load_and_invalidate() -> None:
-            assert self.web_client is not None
-            await self.web_client.load_profile(profile_name)
+            assert self.hqptuner_client is not None
+            await self.hqptuner_client.load_profile(profile_name)
             self.client.invalidate_options_cache()
+            await self.client.disconnect()
 
         ok = await self.async_execute_command(
             _load_and_invalidate,
@@ -248,14 +250,36 @@ class HQPlayerDataUpdateCoordinator(DataUpdateCoordinator[HQPlayerState]):
             self.async_update_listeners()
 
     async def _async_update_data(self) -> HQPlayerState:
-        """Fetch latest state from HQPlayer (full on first/mode-change, light otherwise)."""
+        """Fetch latest state from HQPlayer and profiles from HQPTuner if configured."""
+        use_hqptuner = (
+            self.hqptuner_client is not None and self.hqptuner_client.configured
+        )
         try:
-            return await self.client.fetch_light_state(
+            state = await self.client.fetch_light_state(
                 self.data,
-                include_config_profiles=bool(
-                    self.web_client and self.web_client.configured
-                ),
+                include_config_profiles=not use_hqptuner,
             )
         except HQPlayerConnectionError as err:
             self.client.invalidate_options_cache()
             raise UpdateFailed(f"Error communicating with HQPlayer: {err}") from err
+
+        if use_hqptuner:
+            assert self.hqptuner_client is not None
+            try:
+                config_profiles, config_profile = (
+                    await self.hqptuner_client.get_profiles()
+                )
+            except HQPTunerError as err:
+                _LOGGER.warning("Failed to fetch profiles from HQPTuner: %s", err)
+                if self.data is not None:
+                    config_profiles = list(self.data.config_profiles)
+                    config_profile = self.data.config_profile
+                else:
+                    config_profiles = []
+                    config_profile = None
+            return replace(
+                state,
+                config_profiles=config_profiles,
+                config_profile=config_profile,
+            )
+        return state

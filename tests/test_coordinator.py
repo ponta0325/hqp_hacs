@@ -96,6 +96,7 @@ if "hqplayer" not in sys.modules:
 if (
     "hqplayer.const" not in sys.modules
     or not hasattr(sys.modules["hqplayer.const"], "DEFAULT_METER_PORT_OFFSET")
+    or not hasattr(sys.modules["hqplayer.const"], "DEFAULT_HQPTUNER_PORT")
 ):
     spec = importlib.util.spec_from_file_location("hqplayer.const", PKG_PATH / "const.py")
     assert spec is not None and spec.loader is not None
@@ -106,6 +107,7 @@ if (
 for mod_name, file_name in (
     ("hqplayer.api", "api.py"),
     ("hqplayer.meter", "meter.py"),
+    ("hqplayer.web_api", "web_api.py"),
     ("hqplayer.coordinator", "coordinator.py"),
 ):
     if mod_name not in sys.modules:
@@ -116,10 +118,12 @@ for mod_name, file_name in (
         spec.loader.exec_module(mod)
 
 api_mod = sys.modules["hqplayer.api"]
+web_mod = sys.modules["hqplayer.web_api"]
 coord_mod = sys.modules["hqplayer.coordinator"]
 HQPlayerState = api_mod.HQPlayerState
 HQPlayerConnectionError = api_mod.HQPlayerConnectionError
 HQPlayerCommandError = api_mod.HQPlayerCommandError
+HQPTunerError = web_mod.HQPTunerError
 HQPlayerDataUpdateCoordinator = coord_mod.HQPlayerDataUpdateCoordinator
 
 
@@ -132,6 +136,7 @@ class FakeClient:
         self.options_invalidated = 0
         self.disconnected = 0
         self.calls: list[tuple[str, object]] = []
+        self.fetch_calls: list[dict[str, object]] = []
         self.state = HQPlayerState(
             state="playing",
             volume=-12.0,
@@ -158,7 +163,8 @@ class FakeClient:
     async def disconnect(self) -> None:
         self.disconnected += 1
 
-    async def fetch_light_state(self, _current, **_kwargs):
+    async def fetch_light_state(self, _current, **kwargs):
+        self.fetch_calls.append(kwargs)
         if self.fail_fetch:
             raise HQPlayerConnectionError("offline")
         return self.state
@@ -188,6 +194,26 @@ class FakeClient:
         if self.fail_next_set:
             raise HQPlayerCommandError("failed")
         self.state = HQPlayerState(**{**self.state.__dict__, "matrix_profile": name})
+
+
+class FakeHQPTunerClient:
+    """Fake HQPTunerClient for coordinator unit tests."""
+
+    def __init__(self) -> None:
+        self.configured = True
+        self.profiles = ["ADI-2", "DR70"]
+        self.active: str | None = "DR70"
+        self.fail_get = False
+        self.loaded: list[str] = []
+
+    async def get_profiles(self) -> tuple[list[str], str | None]:
+        if self.fail_get:
+            raise HQPTunerError("tuner down")
+        return list(self.profiles), self.active
+
+    async def load_profile(self, profile_name: str) -> None:
+        self.loaded.append(profile_name)
+        self.active = profile_name
 
 
 class TestHQPlayerCoordinator(unittest.IsolatedAsyncioTestCase):
@@ -320,6 +346,137 @@ class TestHQPlayerCoordinator(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(ok_no_retry)
         finally:
             coord_mod.asyncio.sleep = orig_sleep
+
+    async def test_update_data_fetches_profiles_from_hqptuner_and_preserves_on_error(
+        self,
+    ) -> None:
+        # Without HQPTuner, TCP 4321 fetches ConfigurationList as fallback
+        await self.coord._async_update_data()
+        self.assertEqual(
+            self.client.fetch_calls,
+            [{"include_config_profiles": True}],
+        )
+
+        # With HQPTuner configured, TCP 4321 skips ConfigurationList
+        self.client.fetch_calls.clear()
+        tuner = FakeHQPTunerClient()
+        coord = HQPlayerDataUpdateCoordinator(object(), self.client, hqptuner_client=tuner)
+
+        state = await coord._async_update_data()
+        self.assertEqual(state.config_profiles, ["ADI-2", "DR70"])
+        self.assertEqual(state.config_profile, "DR70")
+        self.assertEqual(
+            self.client.fetch_calls,
+            [{"include_config_profiles": False}],
+        )
+
+        # Transient HQPTuner error must preserve previous profiles without raising
+        coord.data = state
+        tuner.fail_get = True
+        state2 = await coord._async_update_data()
+        self.assertEqual(state2.config_profiles, ["ADI-2", "DR70"])
+        self.assertEqual(state2.config_profile, "DR70")
+
+    def test_config_profile_sensor_description(self) -> None:
+        # Minimal stubs for importing sensor.py without homeassistant installed
+        ha_components = sys.modules.setdefault(
+            "homeassistant.components", types.ModuleType("homeassistant.components")
+        )
+        ha_sensor = types.ModuleType("homeassistant.components.sensor")
+
+        class SensorEntity:
+            pass
+
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True, kw_only=True)
+        class SensorEntityDescription:
+            key: str
+            name: str | None = None
+            icon: str | None = None
+
+        ha_sensor.SensorEntity = SensorEntity
+        ha_sensor.SensorEntityDescription = SensorEntityDescription
+        sys.modules.setdefault("homeassistant.components.sensor", ha_sensor)
+        setattr(ha_components, "sensor", ha_sensor)
+
+        ha_ep = types.ModuleType("homeassistant.helpers.entity_platform")
+        ha_ep.AddEntitiesCallback = object
+        sys.modules.setdefault("homeassistant.helpers.entity_platform", ha_ep)
+
+        ha_dr = types.ModuleType("homeassistant.helpers.device_registry")
+        ha_dr.DeviceInfo = dict
+        sys.modules.setdefault("homeassistant.helpers.device_registry", ha_dr)
+
+        ha_uc = sys.modules["homeassistant.helpers.update_coordinator"]
+        if not hasattr(ha_uc, "CoordinatorEntity"):
+            class CoordinatorEntity:
+                def __class_getitem__(cls, _item):
+                    return cls
+
+                def __init__(self, coordinator):
+                    self.coordinator = coordinator
+
+            ha_uc.CoordinatorEntity = CoordinatorEntity
+
+        pkg = sys.modules["hqplayer"]
+        if not hasattr(pkg, "HQPlayerConfigEntry"):
+            pkg.HQPlayerConfigEntry = object
+
+        if "hqplayer.entity" not in sys.modules:
+            ent_spec = importlib.util.spec_from_file_location(
+                "hqplayer.entity", PKG_PATH / "entity.py"
+            )
+            assert ent_spec is not None and ent_spec.loader is not None
+            ent_mod = importlib.util.module_from_spec(ent_spec)
+            sys.modules["hqplayer.entity"] = ent_mod
+            ent_spec.loader.exec_module(ent_mod)
+
+        sens_spec = importlib.util.spec_from_file_location(
+            "hqplayer.sensor", PKG_PATH / "sensor.py"
+        )
+        assert sens_spec is not None and sens_spec.loader is not None
+        sens_mod = importlib.util.module_from_spec(sens_spec)
+        sys.modules["hqplayer.sensor"] = sens_mod
+        sens_spec.loader.exec_module(sens_mod)
+
+        by_key = {d.key: d for d in sens_mod.SENSOR_DESCRIPTIONS}
+        self.assertIn("config_profile", by_key)
+        desc = by_key["config_profile"]
+        self.assertEqual(desc.name, "Configuration Profile")
+        self.assertEqual(desc.icon, "mdi:cog-outline")
+        self.assertEqual(desc.value_fn(HQPlayerState(config_profile="DR70")), "DR70")
+        self.assertIsNone(desc.value_fn(HQPlayerState(config_profile=None)))
+
+    async def test_load_config_profile_uses_hqptuner_and_disconnects_tcp(self) -> None:
+        tuner = FakeHQPTunerClient()
+        coord = HQPlayerDataUpdateCoordinator(object(), self.client, hqptuner_client=tuner)
+        coord.data = HQPlayerState(
+            **{
+                **self.client.state.__dict__,
+                "config_profiles": ["ADI-2", "DR70"],
+                "config_profile": "DR70",
+            }
+        )
+        coord.pending_changes["filter_1x"] = "IIR"
+
+        orig_sleep = coord_mod.asyncio.sleep
+
+        async def fast_sleep(_delay: float) -> None:
+            await orig_sleep(0)
+
+        coord_mod.asyncio.sleep = fast_sleep
+        try:
+            ok = await coord.async_load_config_profile("ADI-2")
+        finally:
+            coord_mod.asyncio.sleep = orig_sleep
+
+        self.assertTrue(ok)
+        self.assertEqual(tuner.loaded, ["ADI-2"])
+        self.assertEqual(self.client.options_invalidated, 1)
+        self.assertEqual(self.client.disconnected, 1)
+        self.assertEqual(coord.data.config_profile, "ADI-2")
+        self.assertEqual(coord.pending_changes, {})
 
 
 if __name__ == "__main__":

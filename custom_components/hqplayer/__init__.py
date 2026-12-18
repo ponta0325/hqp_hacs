@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
@@ -9,18 +11,23 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HQPlayerClient
 from .const import (
+    CONF_HQPTUNER_PASSWORD,
+    CONF_HQPTUNER_PORT,
+    CONF_HQPTUNER_URL,
+    CONF_HQPTUNER_USERNAME,
     CONF_WEB_PASSWORD,
-    CONF_WEB_PORT,
     CONF_WEB_USERNAME,
+    DEFAULT_HQPTUNER_PORT,
     DEFAULT_PORT,
-    DEFAULT_WEB_PORT,
     DOMAIN,
     PLATFORMS,
 )
 from .coordinator import HQPlayerDataUpdateCoordinator
 from .frontend import HQPlayerFrontendRegistration
-from .web_api import HQPlayerWebClient
+from .web_api import HQPTunerClient
 from .websocket import async_register_websocket_commands
+
+_LOGGER = logging.getLogger(__name__)
 
 type HQPlayerConfigEntry = ConfigEntry[HQPlayerDataUpdateCoordinator]
 
@@ -29,23 +36,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: HQPlayerConfigEntry) -> 
     """Set up HQPlayer from a config entry."""
     host = entry.data[CONF_HOST]
     port = entry.data.get(CONF_PORT, DEFAULT_PORT)
-    web_port = entry.options.get(CONF_WEB_PORT, DEFAULT_WEB_PORT)
-    web_username = entry.options.get(CONF_WEB_USERNAME, "")
-    web_password = entry.options.get(CONF_WEB_PASSWORD, "")
+
+    if CONF_HQPTUNER_URL in entry.options:
+        hqptuner_url = str(entry.options.get(CONF_HQPTUNER_URL, "")).strip()
+    elif entry.options.get(CONF_WEB_USERNAME):
+        hqptuner_url = f"http://{host}"
+    else:
+        hqptuner_url = ""
+    hqptuner_port = int(entry.options.get(CONF_HQPTUNER_PORT, DEFAULT_HQPTUNER_PORT))
+    hqptuner_username = str(
+        entry.options.get(
+            CONF_HQPTUNER_USERNAME, entry.options.get(CONF_WEB_USERNAME, "")
+        )
+    ).strip()
+    hqptuner_password = str(
+        entry.options.get(
+            CONF_HQPTUNER_PASSWORD, entry.options.get(CONF_WEB_PASSWORD, "")
+        )
+    )
 
     client = HQPlayerClient(host=host, port=port)
-    web_client = (
-        HQPlayerWebClient(
-            host=host,
-            port=web_port,
-            username=web_username,
-            password=web_password,
-            session=async_get_clientsession(hass),
-        )
-        if web_username
-        else None
+    hqptuner_client: HQPTunerClient | None = None
+    if hqptuner_url:
+        try:
+            hqptuner_client = HQPTunerClient(
+                url=hqptuner_url,
+                port=hqptuner_port,
+                username=hqptuner_username,
+                password=hqptuner_password,
+                session=async_get_clientsession(hass),
+            )
+        except ValueError as err:
+            _LOGGER.warning("Invalid HQPTuner URL configuration: %s", err)
+    coordinator = HQPlayerDataUpdateCoordinator(
+        hass, client, hqptuner_client=hqptuner_client
     )
-    coordinator = HQPlayerDataUpdateCoordinator(hass, client, web_client=web_client)
 
     await coordinator.async_config_entry_first_refresh()
     coordinator.start_subscription()

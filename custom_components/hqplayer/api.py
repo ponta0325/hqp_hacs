@@ -15,6 +15,7 @@ from .const import DEFAULT_HQPTUNER_PORT, DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT
 _LOGGER = logging.getLogger(__name__)
 
 _LOGIN_COOKIE_NAME = "hqptuner_login"
+_DSD_FLOOR = 2_822_400
 
 _STATE_MAP = {
     "0": "stopped",
@@ -74,6 +75,8 @@ class HQPlayerState:
     junk_filters: list[str] = field(default_factory=list)
     config_profiles: list[str] = field(default_factory=list)
     live_presets: list[str] = field(default_factory=list)
+    signal_path_playing: bool = False
+    signal_path_stages: list[dict[str, Any]] = field(default_factory=list)
 
 
 def build_hqptuner_base_url(
@@ -303,6 +306,221 @@ def _parse_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _is_truthy(value: Any) -> bool:
+    """Return True for HQPTuner boolean/flag representations."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "on", "yes")
+    return False
+
+
+def format_signal_hz(rate: Any) -> str:
+    """Format sample rate in Hz as MHz / kHz / Hz (matching SignalPath.js)."""
+    num = _parse_float(rate)
+    if not num or num <= 0:
+        return "—"
+    if num >= 1_000_000:
+        return f"{num / 1_000_000:.3f}".rstrip("0").rstrip(".") + " MHz"
+    if num >= 1_000:
+        return f"{num / 1_000:.3f}".rstrip("0").rstrip(".") + " kHz"
+    return f"{int(round(num))} Hz"
+
+
+def _form_field_map(payload: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Index form fields from /api/config or /api/matrix by field name."""
+    if not isinstance(payload, dict):
+        return {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if not isinstance(data, dict):
+        return {}
+    fields = data.get("fields")
+    if not isinstance(fields, list):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for item in fields:
+        if isinstance(item, dict) and item.get("name"):
+            out[str(item["name"])] = item
+    return out
+
+
+def _resolve_form_label(
+    fields_by_name: dict[str, dict[str, Any]],
+    file_map: dict[str, Any],
+    key: str,
+) -> str:
+    """Resolve current form value and map through field options to human label."""
+    field_entry = fields_by_name.get(key)
+    raw = file_map.get(key)
+    if raw in (None, "") and field_entry is not None:
+        raw = field_entry.get("value")
+    if raw in (None, ""):
+        return ""
+    raw_str = str(raw)
+    if field_entry is not None:
+        options = field_entry.get("options")
+        if isinstance(options, list):
+            for opt in options:
+                if isinstance(opt, dict) and str(opt.get("value", "")) == raw_str:
+                    label = opt.get("label")
+                    if label not in (None, ""):
+                        return str(label)
+    return raw_str
+
+
+def build_signal_path(
+    *,
+    raw_state: Any,
+    status_attrs: dict[str, Any],
+    meta_attrs: dict[str, Any],
+    config_p: dict[str, Any] | None,
+    matrix_p: dict[str, Any] | None,
+    volume_enabled: bool,
+    vol_min: float | None,
+    vol_max: float | None,
+    fallback_filter: str | None = None,
+    fallback_shaper: str | None = None,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Build HQPTuner SignalPath stages in physical processing order."""
+    playing = str(raw_state) == "2"
+
+    in_sr = meta_attrs.get("samplerate")
+    in_sr_num = _parse_float(in_sr) or 0.0
+    in_bits = meta_attrs.get("bits")
+    source_val = (
+        f"{format_signal_hz(in_sr)} / {in_bits or '?'}bit"
+        if playing and in_sr_num > 0
+        else "—"
+    )
+
+    out_sr = status_attrs.get("active_rate")
+    out_sr_num = _parse_float(out_sr) or 0.0
+    out_bits_num = _parse_int(status_attrs.get("active_bits"))
+    if playing and out_sr_num > 0:
+        if out_bits_num:
+            output_val = f"{format_signal_hz(out_sr)} / {out_bits_num}bit"
+        elif out_sr_num >= _DSD_FLOOR:
+            output_val = f"{format_signal_hz(out_sr)} / 1bit"
+        else:
+            output_val = format_signal_hz(out_sr)
+    else:
+        output_val = "—"
+
+    source_stage: dict[str, Any] = {
+        "stage": "source",
+        "label": "Source",
+        "value": source_val,
+    }
+    output_stage: dict[str, Any] = {
+        "stage": "output",
+        "label": "Output",
+        "value": output_val,
+        "hero": True,
+    }
+
+    dsd_in = _is_truthy(meta_attrs.get("sdm")) or (in_sr_num >= _DSD_FLOOR)
+    sdm_out = out_sr_num >= _DSD_FLOOR
+
+    cfg_data = (
+        config_p.get("data")
+        if isinstance(config_p, dict) and isinstance(config_p.get("data"), dict)
+        else (config_p if isinstance(config_p, dict) else {})
+    )
+    file_map = cfg_data.get("file") if isinstance(cfg_data.get("file"), dict) else {}
+    cfg_fields = _form_field_map(config_p)
+    mx_fields = _form_field_map(matrix_p)
+
+    direct_sdm_raw = file_map.get("direct_sdm")
+    if direct_sdm_raw is None and "direct_sdm" in cfg_fields:
+        direct_sdm_raw = cfg_fields["direct_sdm"].get("value")
+    if dsd_in and sdm_out and _is_truthy(direct_sdm_raw):
+        return playing, [
+            source_stage,
+            {"stage": "direct-sdm", "label": "Direct SDM", "value": "Bit-perfect"},
+            output_stage,
+        ]
+
+    stages: list[dict[str, Any]] = [source_stage]
+
+    matrix_raw = mx_fields["enabled"].get("value") if "enabled" in mx_fields else file_map.get("matrix_enabled")
+    matrix_on = _is_truthy(matrix_raw)
+    if matrix_on:
+        stages.append({"stage": "matrix", "label": "Matrix", "value": "On"})
+        cf_on = _is_truthy(mx_fields.get("post_bauer_enabled", {}).get("value"))
+        loud_raw = _is_truthy(mx_fields.get("post_loudness_enabled", {}).get("value"))
+        vol_fixed = _is_truthy(file_map.get("volume_fixed")) or _is_truthy(
+            file_map.get("fixed_volume_enabled")
+        )
+        zero_range = vol_min is not None and vol_max is not None and vol_min == 0 and vol_max == 0
+        volume_pinned = (not volume_enabled) or vol_fixed or zero_range
+        loud_on = loud_raw and not volume_pinned
+        if cf_on and loud_on:
+            stages.append({"stage": "dsp", "label": "DSP", "value": "On"})
+        elif cf_on:
+            stages.append({"stage": "crossfeed", "label": "Crossfeed", "value": "On"})
+        elif loud_on:
+            stages.append({"stage": "loudness", "label": "Loudness", "value": "On"})
+
+    active_filter = str(status_attrs.get("active_filter") or fallback_filter or "")
+    active_shaper = str(status_attrs.get("active_shaper") or fallback_shaper or "")
+
+    if dsd_in and sdm_out:
+        stages.append(
+            {
+                "stage": "sdm-integrator",
+                "label": "Remodulator structure",
+                "value": _resolve_form_label(cfg_fields, file_map, "integrator") or "—",
+            }
+        )
+        stages.append(
+            {
+                "stage": "sdm-conversion",
+                "label": "Rate conversion",
+                "value": _resolve_form_label(cfg_fields, file_map, "sdm_conversion") or "—",
+            }
+        )
+    elif dsd_in:
+        stages.append(
+            {
+                "stage": "noise-filter",
+                "label": "Noise filter",
+                "value": _resolve_form_label(cfg_fields, file_map, "noise_filter") or "—",
+            }
+        )
+        stages.append(
+            {
+                "stage": "pcm-conversion",
+                "label": "Decimation filter",
+                "value": _resolve_form_label(cfg_fields, file_map, "pcm_conversion") or "—",
+            }
+        )
+        stages.append(
+            {"stage": "filter", "label": "Filter", "value": active_filter or "—"}
+        )
+        stages.append(
+            {"stage": "shaper", "label": "Dither", "value": active_shaper or "—"}
+        )
+    else:
+        stages.append(
+            {"stage": "filter", "label": "Filter", "value": active_filter or "—"}
+        )
+        stages.append(
+            {
+                "stage": "shaper",
+                "label": "Modulator" if sdm_out else "Dither",
+                "value": active_shaper or "—",
+            }
+        )
+
+    if str(status_attrs.get("correction")) == "1":
+        stages.append({"stage": "correction", "label": "Correction", "value": "On"})
+
+    stages.append(output_stage)
+    return playing, stages
 
 
 class HQPTunerClient:
@@ -703,6 +921,19 @@ class HQPTunerClient:
         active_bits = s_attrs.get("active_bits")
         output_bits = f"{active_bits}bit" if active_bits not in (None, "") else None
 
+        signal_path_playing, signal_path_stages = build_signal_path(
+            raw_state=raw_state,
+            status_attrs=s_attrs,
+            meta_attrs=meta_attrs,
+            config_p=config_p,
+            matrix_p=matrix_p,
+            volume_enabled=vol_enabled,
+            vol_min=vol_min,
+            vol_max=vol_max,
+            fallback_filter=filter_1x,
+            fallback_shaper=shaper,
+        )
+
         return HQPlayerState(
             state=state_str,
             active_chain=active_chain,
@@ -738,6 +969,8 @@ class HQPTunerClient:
             junk_filters=junk_filters,
             config_profiles=config_profiles,
             live_presets=live_presets,
+            signal_path_playing=signal_path_playing,
+            signal_path_stages=signal_path_stages,
         )
 
     async def set_live_fields(self, fields: dict[str, str]) -> None:

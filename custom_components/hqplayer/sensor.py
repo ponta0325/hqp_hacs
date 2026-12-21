@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
 from homeassistant.core import HomeAssistant
@@ -20,6 +21,7 @@ class HQPlayerSensorDescription(SensorEntityDescription):
     """Describes an HQPlayer sensor entity."""
 
     value_fn: Callable[[HQPlayerState], str | None]
+    extra_attrs_fn: Callable[[HQPlayerState], dict[str, Any]] | None = None
 
 
 def _format_sample_rate(value: str | None) -> str | None:
@@ -110,6 +112,23 @@ SENSOR_DESCRIPTIONS: tuple[HQPlayerSensorDescription, ...] = (
         icon="mdi:cog-outline",
         value_fn=lambda s: s.config_profile,
     ),
+    HQPlayerSensorDescription(
+        key="signal_path",
+        name="Signal Path",
+        icon="mdi:transit-connection-horizontal",
+        value_fn=lambda s: (
+            " → ".join(
+                str(st.get("value") or st.get("label") or "")
+                for st in s.signal_path_stages
+            )
+            if s.signal_path_playing and s.signal_path_stages
+            else "Idle"
+        ),
+        extra_attrs_fn=lambda s: {
+            "playing": s.signal_path_playing,
+            "stages": s.signal_path_stages,
+        },
+    ),
 )
 
 
@@ -147,3 +166,13 @@ class HQPlayerSensor(HQPlayerEntity, SensorEntity):
         if self.coordinator.data is None:
             return None
         return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return optional extra state attributes for the sensor."""
+        if (
+            self.coordinator.data is None
+            or self.entity_description.extra_attrs_fn is None
+        ):
+            return None
+        return self.entity_description.extra_attrs_fn(self.coordinator.data)

@@ -8,11 +8,11 @@ Home Assistant custom integration for controlling **HQPlayer** via the **HQPTune
 - **HQPTuner-backed control & state**: Filters (1x / Nx), Shaper/Modulator, Output Mode (PCM / SDM), Matrix Profiles, Playback Filter, Volume, **Configuration Profiles**, and **Live Presets** are synchronized with HQPTuner (`GET /api/config`, `/api/livepresets`, `/api/state`, `/api/status`, `/api/enumerations`).
 - **Instant apply**: Changing any `select` entity or `number` (Volume) calls the HQPTuner API immediately—no staging or Apply button required.
 - **Real-time Spectrogram & L/R Level Meter**: Custom Lovelace card (`custom:hqplayer-spectrogram-card`) streaming FFT spectrum and Peak/RMS levels on demand directly from HQPlayer TCP port `4322` via Home Assistant WebSocket API.
-- **Live Status Card**: Custom Lovelace card (`custom:hqplayer-status-card`) showing State, Limits / Apod, Input/Output formats, and active Filter & Modulator.
+- **Live Status Card**: Custom Lovelace card (`custom:hqplayer-status-card`) showing HQPTuner-style Signal Path and Limits / Apod counters.
 - **Entities**:
   - `select`: Configuration Profile, Live Preset, Output Mode, Filter 1x, Filter Nx, Shaper / Modulator, Matrix Profile, Playback Filter
   - `number`: Volume (dB)
-  - `sensor`: Playback State, Input Sample Rate, Output Sample Rate, Input Format, Output Format, Active Filter, Active Shaper, Apodization Count, Clips Count, Configuration Profile
+  - `sensor`: Playback State, Input Sample Rate, Output Sample Rate, Input Format, Output Format, Active Filter, Active Shaper, Apodization Count, Clips Count, Configuration Profile, Signal Path
   - `button`: Refresh
 
 ## Installation (HACS)

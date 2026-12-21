@@ -1,48 +1,19 @@
 /**
  * HQPlayer Status Lovelace Card
- * Displays State, Limits / Apod, Input, Output, and active Filter & Modulator.
+ * Displays HQPTuner-style Signal Path bar and compact Limits / Apod readout.
  */
 
 const ENTITY_PATTERNS = {
-  playback_state: /^sensor\..*_playback_state$/,
+  signal_path: /^sensor\..*_signal_path$/,
   clips: /^sensor\..*_clips_count$/,
   apod: /^sensor\..*_apodization_count$/,
-  input_format: /^sensor\..*_input_format$/,
-  input_sample_rate: /^sensor\..*_input_sample_rate$/,
-  input_bits: /^sensor\..*_input_bit_depth$/,
-  output_format: /^sensor\..*_output_format$/,
-  output_sample_rate: /^sensor\..*_output_sample_rate$/,
-  output_bits: /^sensor\..*_output_bit_depth$/,
-  active_filter: /^sensor\..*_active_filter$/,
-  active_shaper: /^sensor\..*_active_shaper$/,
-  filter_1x: /^select\..*_filter_1x$/,
-  shaper: /^select\..*_shaper_modulator$/,
 };
 
-const INVALID_STATES = new Set(["unknown", "unavailable", "none", ""]);
-
-function isValidState(val) {
-  return val !== undefined && val !== null && !INVALID_STATES.has(String(val));
-}
-
-function capitalize(str) {
-  if (!str) return "Unknown";
-  return str.charAt(0).toUpperCase() + str.slice(1);
-}
-
-function parseSampleRateHz(rateStr) {
-  if (!isValidState(rateStr)) return null;
-  const m = String(rateStr)
-    .trim()
-    .match(/^([\d.]+)\s*(mhz|khz|hz)?$/i);
-  if (!m) return null;
-  const num = Number.parseFloat(m[1]);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  const unit = (m[2] || "hz").toLowerCase();
-  if (unit === "mhz") return num * 1_000_000;
-  if (unit === "khz") return num * 1_000;
-  return num;
-}
+const DASH = "—";
+const DORMANT_STAGES = [
+  { stage: "source", label: "Source", value: DASH },
+  { stage: "output", label: "Output", value: DASH, hero: true },
+];
 
 class HQPlayerStatusCard extends HTMLElement {
   constructor() {
@@ -100,11 +71,6 @@ class HQPlayerStatusCard extends HTMLElement {
     return resolved;
   }
 
-  _getVal(states, entityId) {
-    if (!entityId || !states[entityId]) return null;
-    return states[entityId].state;
-  }
-
   _updateFromHass() {
     if (!this._hass || !this._hass.states) return;
     const states = this._hass.states;
@@ -114,37 +80,62 @@ class HQPlayerStatusCard extends HTMLElement {
     }
 
     const r = this._resolved;
-    const vals = {
-      state: this._getVal(states, r.playback_state),
-      clips: this._getVal(states, r.clips),
-      apod: this._getVal(states, r.apod),
-      inFmt: this._getVal(states, r.input_format),
-      inRate: this._getVal(states, r.input_sample_rate),
-      inBits: this._getVal(states, r.input_bits),
-      outFmt: this._getVal(states, r.output_format),
-      outRate: this._getVal(states, r.output_sample_rate),
-      outBits: this._getVal(states, r.output_bits),
-      activeFilter: this._getVal(states, r.active_filter),
-      activeShaper: this._getVal(states, r.active_shaper),
-      fallbackFilter: this._getVal(states, r.filter_1x),
-      fallbackShaper: this._getVal(states, r.shaper),
-    };
+    const sigEntity = r.signal_path ? states[r.signal_path] : null;
+    const sigAttrs = (sigEntity && sigEntity.attributes) || {};
+    const playing = Boolean(sigAttrs.playing);
+    const stages =
+      Array.isArray(sigAttrs.stages) && sigAttrs.stages.length > 0
+        ? sigAttrs.stages
+        : DORMANT_STAGES;
 
-    const sig = JSON.stringify(vals);
+    const clipsRaw = r.clips && states[r.clips] ? states[r.clips].state : "0";
+    const apodRaw = r.apod && states[r.apod] ? states[r.apod].state : "0";
+    const clipsNum = Number.parseInt(clipsRaw ?? "0", 10) || 0;
+    const apodNum = Number.parseInt(apodRaw ?? "0", 10) || 0;
+
+    const sig = JSON.stringify({ playing, stages, clipsNum, apodNum });
     if (sig === this._lastSig) return;
     this._lastSig = sig;
 
-    // State
-    const stRaw = isValidState(vals.state) ? String(vals.state).toLowerCase() : "unknown";
-    const stEl = this.shadowRoot.querySelector(".val-state");
-    if (stEl) {
-      stEl.textContent = capitalize(stRaw);
-      stEl.className = `cell-val val-state state-${stRaw}`;
+    const pathEl = this.shadowRoot.querySelector(".signal-path");
+    if (pathEl) {
+      pathEl.className = `signal-path ${playing ? "live" : "idle"}`;
+      pathEl.replaceChildren();
+
+      stages.forEach((st, idx) => {
+        if (idx > 0) {
+          const link = document.createElement("span");
+          link.className = "link";
+          pathEl.appendChild(link);
+        }
+        const valText = st && st.value ? String(st.value) : DASH;
+        const isDash = valText === DASH;
+        const chip = document.createElement("span");
+        chip.className = [
+          "chip",
+          st && st.hero ? "chip-hero" : "",
+          isDash ? "chip-dash" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        if (st && st.stage) {
+          chip.dataset.stage = String(st.stage);
+        }
+
+        const lbl = document.createElement("span");
+        lbl.className = "chip-label";
+        lbl.textContent = st && st.label ? String(st.label) : "";
+
+        const val = document.createElement("span");
+        val.className = "chip-val";
+        val.textContent = valText;
+
+        chip.appendChild(lbl);
+        chip.appendChild(val);
+        pathEl.appendChild(chip);
+      });
     }
 
-    // Limits / Apod
-    const clipsNum = Number.parseInt(vals.clips ?? "0", 10) || 0;
-    const apodNum = Number.parseInt(vals.apod ?? "0", 10) || 0;
     const clipsEl = this.shadowRoot.querySelector(".val-clips");
     const apodEl = this.shadowRoot.querySelector(".val-apod");
     if (clipsEl) {
@@ -155,66 +146,6 @@ class HQPlayerStatusCard extends HTMLElement {
       apodEl.textContent = String(apodNum);
       apodEl.classList.toggle("warn-amber", apodNum > 10);
     }
-
-    // Input
-    const inEl = this.shadowRoot.querySelector(".val-input");
-    if (inEl) {
-      if (!isValidState(vals.inFmt)) {
-        inEl.textContent = "Idle";
-        inEl.classList.add("muted");
-      } else {
-        const ratePart = isValidState(vals.inRate) ? vals.inRate : "";
-        const bitsPart = isValidState(vals.inBits) ? `/${vals.inBits}` : "";
-        const secondLine = `${ratePart}${bitsPart}`;
-        inEl.textContent = secondLine ? `${vals.inFmt}\n${secondLine}` : vals.inFmt;
-        inEl.classList.remove("muted");
-      }
-    }
-
-    // Output
-    const outEl = this.shadowRoot.querySelector(".val-output");
-    if (outEl) {
-      if (!isValidState(vals.outFmt)) {
-        outEl.textContent = "—";
-        outEl.classList.add("muted");
-      } else {
-        const ratePart = isValidState(vals.outRate) ? vals.outRate : "";
-        const bitsPart = isValidState(vals.outBits) ? `/${vals.outBits}` : "";
-        const secondLine = `${ratePart}${bitsPart}`;
-        outEl.textContent = secondLine ? `${vals.outFmt}\n${secondLine}` : vals.outFmt;
-        outEl.classList.remove("muted");
-      }
-    }
-
-    // Filter
-    const filterLblEl = this.shadowRoot.querySelector(".lbl-filter");
-    if (filterLblEl) {
-      const inHz = vals.inFmt === "PCM" ? parseSampleRateHz(vals.inRate) : null;
-      filterLblEl.textContent =
-        inHz !== null ? (inHz <= 48000 ? "Filter (1x)" : "Filter (Nx)") : "Filter";
-    }
-    const filterVal = isValidState(vals.activeFilter)
-      ? vals.activeFilter
-      : isValidState(vals.fallbackFilter)
-      ? vals.fallbackFilter
-      : "—";
-    const filterEl = this.shadowRoot.querySelector(".val-filter");
-    if (filterEl) {
-      filterEl.textContent = filterVal;
-      filterEl.classList.toggle("muted", filterVal === "—");
-    }
-
-    // Modulator / Shaper
-    const shaperVal = isValidState(vals.activeShaper)
-      ? vals.activeShaper
-      : isValidState(vals.fallbackShaper)
-      ? vals.fallbackShaper
-      : "—";
-    const shaperEl = this.shadowRoot.querySelector(".val-shaper");
-    if (shaperEl) {
-      shaperEl.textContent = shaperVal;
-      shaperEl.classList.toggle("muted", shaperVal === "—");
-    }
   }
 
   _renderShell() {
@@ -222,121 +153,158 @@ class HQPlayerStatusCard extends HTMLElement {
       <style>
         :host {
           display: block;
+          --hqp-accent: var(--accent-color, var(--primary-color, #4fc3f7));
+          --hqp-line: var(--divider-color, rgba(255, 255, 255, 0.14));
+          --hqp-surface: var(--secondary-background-color, rgba(255, 255, 255, 0.05));
+          --hqp-fg: var(--primary-text-color, #e6e6e6);
+          --hqp-muted: var(--secondary-text-color, #9e9e9e);
         }
         ha-card {
           overflow: hidden;
-          padding: 0;
-        }
-        .status-grid {
-          display: grid;
-          grid-template-columns: minmax(70px, 0.7fr) minmax(80px, 0.8fr) minmax(110px, 1.2fr) minmax(130px, 1.5fr);
-          width: 100%;
-          border-collapse: collapse;
-        }
-        .cell {
-          padding: 10px 12px;
-          border-right: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
-          border-bottom: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
+          padding: 12px 14px 10px;
           display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .signal-path {
+          display: flex;
+          align-items: stretch;
+          flex-wrap: wrap;
+          gap: 6px 0;
+          width: 100%;
+          transition: opacity 0.2s ease;
+        }
+        .signal-path.idle {
+          opacity: 0.55;
+        }
+        .chip {
+          display: inline-flex;
           flex-direction: column;
           justify-content: center;
-          min-width: 0;
-        }
-        .cell.no-right {
-          border-right: none;
-        }
-        .header-cell {
-          background: rgba(255, 255, 255, 0.03);
-          font-size: 12px;
-          font-weight: 700;
-          color: var(--primary-text-color);
-          line-height: 1.3;
-        }
-        .value-cell {
-          font-size: 13px;
-          color: var(--primary-text-color);
-          line-height: 1.35;
-          word-break: break-word;
-        }
-        .val-input,
-        .val-output {
-          white-space: pre-line;
-        }
-        .dsp-row {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          width: 100%;
-        }
-        .dsp-cell {
-          padding: 9px 12px;
-          border-right: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
-          display: flex;
-          flex-direction: column;
           gap: 2px;
+          background: var(--hqp-surface);
+          border: 1px solid var(--hqp-line);
+          border-radius: 8px;
+          padding: 5px 9px;
           min-width: 0;
+          max-width: 100%;
         }
-        .dsp-cell:last-child {
-          border-right: none;
-        }
-        .dsp-label {
-          font-size: 11px;
+        .chip-label {
+          font-size: 10px;
           font-weight: 600;
-          color: var(--secondary-text-color);
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          color: var(--hqp-muted);
+          line-height: 1.2;
+          white-space: nowrap;
         }
-        .dsp-val {
-          font-size: 13px;
-          font-weight: 500;
-          color: var(--primary-text-color);
+        .chip-val {
+          font-size: 12.5px;
+          font-weight: 600;
+          color: var(--hqp-fg);
+          line-height: 1.3;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
-        .state-playing {
-          color: #66bb6a;
-          font-weight: 700;
+        .chip-dash {
+          opacity: 0.65;
         }
-        .state-paused {
-          color: #ffd54f;
-          font-weight: 700;
+        .chip-dash .chip-val {
+          font-family: var(--code-font-family, monospace);
+          font-weight: 400;
+          color: var(--hqp-muted);
         }
-        .state-stopped,
-        .state-unknown {
-          color: #9e9e9e;
-          font-weight: 700;
+        .signal-path.live .chip-hero {
+          border-color: var(--hqp-accent);
+          box-shadow: 0 0 10px color-mix(in srgb, var(--hqp-accent) 28%, transparent);
+        }
+        .signal-path.live .chip-hero .chip-val {
+          color: var(--hqp-accent);
+        }
+        .link {
+          flex: 1 1 10px;
+          min-width: 8px;
+          align-self: center;
+          height: 2px;
+          background: var(--hqp-line);
+        }
+        .signal-path.live .link {
+          background: var(--hqp-accent);
+          position: relative;
+          overflow: hidden;
+        }
+        .signal-path.live .link::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          background: linear-gradient(
+            90deg,
+            transparent,
+            rgba(255, 255, 255, 0.7),
+            transparent
+          );
+          animation: signal-flow 6s linear infinite;
+        }
+        @keyframes signal-flow {
+          from {
+            transform: translateX(-100%);
+          }
+          to {
+            transform: translateX(100%);
+          }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .signal-path.live .link::after {
+            display: none;
+          }
+        }
+        .meta-strip {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          gap: 16px;
+          padding-top: 8px;
+          border-top: 1px solid var(--hqp-line);
+          font-size: 12px;
+          font-variant-numeric: tabular-nums;
+          color: var(--hqp-muted);
+        }
+        .meta-item {
+          display: inline-flex;
+          align-items: baseline;
+          gap: 6px;
+        }
+        .meta-label {
+          font-size: 10px;
+          font-weight: 600;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          color: var(--hqp-muted);
+        }
+        .meta-val {
+          font-size: 13px;
+          font-weight: 600;
+          color: var(--hqp-fg);
         }
         .warn-red {
           color: #ff5252;
-          font-weight: 700;
         }
         .warn-amber {
           color: #ffd54f;
-          font-weight: 700;
-        }
-        .muted {
-          color: var(--secondary-text-color);
         }
       </style>
       <ha-card>
-        <div class="status-grid">
-          <div class="cell header-cell">State</div>
-          <div class="cell header-cell">Limits / Apod</div>
-          <div class="cell header-cell">Input</div>
-          <div class="cell header-cell no-right">Output</div>
-
-          <div class="cell value-cell"><span class="cell-val val-state state-unknown">—</span></div>
-          <div class="cell value-cell"><span><span class="val-clips">0</span> / <span class="val-apod">0</span></span></div>
-          <div class="cell value-cell"><span class="val-input muted">Idle</span></div>
-          <div class="cell value-cell no-right"><span class="val-output muted">—</span></div>
-        </div>
-        <div class="dsp-row">
-          <div class="dsp-cell">
-            <span class="dsp-label lbl-filter">Filter</span>
-            <span class="dsp-val val-filter muted">—</span>
-          </div>
-          <div class="dsp-cell">
-            <span class="dsp-label">Modulator</span>
-            <span class="dsp-val val-shaper muted">—</span>
-          </div>
+        <div class="signal-path idle"></div>
+        <div class="meta-strip">
+          <span class="meta-item">
+            <span class="meta-label">Limits</span>
+            <span class="meta-val val-clips">0</span>
+          </span>
+          <span class="meta-item">
+            <span class="meta-label">Apod</span>
+            <span class="meta-val val-apod">0</span>
+          </span>
         </div>
       </ha-card>
     `;
@@ -352,6 +320,6 @@ if (!window.customCards.some((c) => c.type === "hqplayer-status-card")) {
   window.customCards.push({
     type: "hqplayer-status-card",
     name: "HQPlayer Status Card",
-    description: "Displays HQPlayer state, limits/apod, I/O formats, and active filter & modulator.",
+    description: "Displays HQPTuner-style signal path and Limits / Apod counters.",
   });
 }

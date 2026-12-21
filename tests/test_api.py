@@ -40,7 +40,9 @@ HQPTunerClient = api_mod.HQPTunerClient
 HQPTunerConnectionError = api_mod.HQPTunerConnectionError
 HQPTunerError = api_mod.HQPTunerError
 build_hqptuner_base_url = api_mod.build_hqptuner_base_url
+build_signal_path = api_mod.build_signal_path
 extract_hostname = api_mod.extract_hostname
+format_signal_hz = api_mod.format_signal_hz
 match_active_live_preset = api_mod.match_active_live_preset
 parse_live_presets = api_mod.parse_live_presets
 parse_profiles_from_config = api_mod.parse_profiles_from_config
@@ -401,6 +403,173 @@ class TestHQPTunerHelpers(unittest.TestCase):
             ),
             "p1",
         )
+
+    def test_format_signal_hz_and_build_signal_path_variants(self) -> None:
+        self.assertEqual(format_signal_hz(44100), "44.1 kHz")
+        self.assertEqual(format_signal_hz(11289600), "11.29 MHz")
+        self.assertEqual(format_signal_hz(12288000), "12.288 MHz")
+        self.assertEqual(format_signal_hz(0), "—")
+
+        cfg = {
+            "data": {
+                "file": {
+                    "direct_sdm": "0",
+                    "integrator": "5",
+                    "sdm_conversion": "2",
+                    "noise_filter": "12",
+                    "pcm_conversion": "12",
+                    "volume_fixed": "0",
+                    "fixed_volume_enabled": "0",
+                },
+                "fields": [
+                    {"name": "integrator", "options": [{"value": "5", "label": "IIR4"}]},
+                    {"name": "sdm_conversion", "options": [{"value": "2", "label": "XFi"}]},
+                    {"name": "noise_filter", "options": [{"value": "12", "label": "high-order"}]},
+                    {"name": "pcm_conversion", "options": [{"value": "12", "label": "poly-sinc"}]},
+                ],
+            }
+        }
+        mx_on_both = {
+            "data": {
+                "fields": [
+                    {"name": "enabled", "value": True},
+                    {"name": "post_bauer_enabled", "value": True},
+                    {"name": "post_loudness_enabled", "value": True},
+                ]
+            }
+        }
+
+        # 1. PCM -> SDM with Matrix + DSP + Correction
+        playing, stages = build_signal_path(
+            raw_state="2",
+            status_attrs={
+                "active_rate": "12288000",
+                "active_bits": "1",
+                "active_filter": "poly-sinc-gauss",
+                "active_shaper": "ASDM7EC-fast",
+                "correction": "1",
+            },
+            meta_attrs={"samplerate": "48000", "bits": "24", "sdm": "0"},
+            config_p=cfg,
+            matrix_p=mx_on_both,
+            volume_enabled=True,
+            vol_min=-60.0,
+            vol_max=0.0,
+        )
+        self.assertTrue(playing)
+        self.assertEqual(
+            [(s["stage"], s["value"]) for s in stages],
+            [
+                ("source", "48 kHz / 24bit"),
+                ("matrix", "On"),
+                ("dsp", "On"),
+                ("filter", "poly-sinc-gauss"),
+                ("shaper", "ASDM7EC-fast"),
+                ("correction", "On"),
+                ("output", "12.288 MHz / 1bit"),
+            ],
+        )
+        self.assertEqual(stages[4]["label"], "Modulator")
+
+        # 2. Loudness suppressed when volume is pinned -> only Crossfeed shown
+        _, stages_pinned = build_signal_path(
+            raw_state="2",
+            status_attrs={
+                "active_rate": "768000",
+                "active_bits": "24",
+                "active_filter": "IIR",
+                "active_shaper": "LNS15",
+                "correction": "0",
+            },
+            meta_attrs={"samplerate": "44100", "bits": "16", "sdm": "0"},
+            config_p=cfg,
+            matrix_p=mx_on_both,
+            volume_enabled=False,
+            vol_min=-12.0,
+            vol_max=0.0,
+        )
+        self.assertEqual([s["stage"] for s in stages_pinned], ["source", "matrix", "crossfeed", "filter", "shaper", "output"])
+        self.assertEqual(stages_pinned[4]["label"], "Dither")
+
+        # 3. DSD -> SDM
+        _, stages_dsd_sdm = build_signal_path(
+            raw_state="2",
+            status_attrs={"active_rate": "11289600", "active_bits": "1", "correction": "0"},
+            meta_attrs={"samplerate": "2822400", "bits": "1", "sdm": "1"},
+            config_p=cfg,
+            matrix_p=None,
+            volume_enabled=True,
+            vol_min=-60.0,
+            vol_max=0.0,
+        )
+        self.assertEqual(
+            [(s["stage"], s["value"]) for s in stages_dsd_sdm],
+            [
+                ("source", "2.822 MHz / 1bit"),
+                ("sdm-integrator", "IIR4"),
+                ("sdm-conversion", "XFi"),
+                ("output", "11.29 MHz / 1bit"),
+            ],
+        )
+
+        # 4. DSD -> PCM
+        _, stages_dsd_pcm = build_signal_path(
+            raw_state="2",
+            status_attrs={
+                "active_rate": "352800",
+                "active_bits": "24",
+                "active_filter": "poly-sinc",
+                "active_shaper": "LNS15",
+                "correction": "0",
+            },
+            meta_attrs={"samplerate": "2822400", "bits": "1", "sdm": "1"},
+            config_p=cfg,
+            matrix_p=None,
+            volume_enabled=True,
+            vol_min=-60.0,
+            vol_max=0.0,
+        )
+        self.assertEqual(
+            [s["stage"] for s in stages_dsd_pcm],
+            ["source", "noise-filter", "pcm-conversion", "filter", "shaper", "output"],
+        )
+
+        # 5. Direct SDM bit-perfect pass-through collapses to 3 chips
+        cfg_direct = {"data": {"file": {**cfg["data"]["file"], "direct_sdm": "1"}, "fields": []}}
+        _, stages_direct = build_signal_path(
+            raw_state="2",
+            status_attrs={"active_rate": "11289600", "active_bits": "1", "correction": "1"},
+            meta_attrs={"samplerate": "2822400", "bits": "1", "sdm": "1"},
+            config_p=cfg_direct,
+            matrix_p=mx_on_both,
+            volume_enabled=True,
+            vol_min=-60.0,
+            vol_max=0.0,
+        )
+        self.assertEqual(
+            [(s["stage"], s["value"]) for s in stages_direct],
+            [
+                ("source", "2.822 MHz / 1bit"),
+                ("direct-sdm", "Bit-perfect"),
+                ("output", "11.29 MHz / 1bit"),
+            ],
+        )
+
+        # 6. Idle state
+        playing_idle, stages_idle = build_signal_path(
+            raw_state="0",
+            status_attrs={"active_rate": "12288000", "active_filter": "IIR", "active_shaper": "ASDM7EC-fast"},
+            meta_attrs={"samplerate": "44100", "bits": "16", "sdm": "0"},
+            config_p=cfg,
+            matrix_p=None,
+            volume_enabled=True,
+            vol_min=-60.0,
+            vol_max=0.0,
+        )
+        self.assertFalse(playing_idle)
+        self.assertEqual(stages_idle[0]["value"], "—")
+        self.assertEqual(stages_idle[-1]["value"], "—")
+        self.assertTrue(stages_idle[-1]["hero"])
 
 
 class TestHQPTunerClient(unittest.IsolatedAsyncioTestCase):

@@ -217,6 +217,12 @@ class FakeHQPTunerClient:
             junk_filters=["none", "18k lp"],
             config_profiles=["ADI-2", "DR70"],
             live_presets=["aclean-gauss", "aclean-ext2"],
+            signal_path_playing=True,
+            signal_path_stages=[
+                {"stage": "source", "label": "Source", "value": "44.1 kHz / 16bit"},
+                {"stage": "filter", "label": "Filter", "value": "poly-sinc-aclean-gauss"},
+                {"stage": "output", "label": "Output", "value": "12.288 MHz / 1bit", "hero": True},
+            ],
         )
 
     async def fetch_state(self) -> HQPlayerState:
@@ -297,6 +303,20 @@ class TestHQPlayerCoordinator(unittest.IsolatedAsyncioTestCase):
         by_key = {d.key: d for d in sensor_mod.SENSOR_DESCRIPTIONS}
         self.assertIn("config_profile", by_key)
         self.assertEqual(by_key["config_profile"].value_fn(self.client.state), "DR70")
+
+        self.assertIn("signal_path", by_key)
+        sig_entity = sensor_mod.HQPlayerSensor(self.coord, "entry1", by_key["signal_path"])
+        self.assertEqual(
+            sig_entity.native_value,
+            "44.1 kHz / 16bit → poly-sinc-aclean-gauss → 12.288 MHz / 1bit",
+        )
+        self.assertEqual(
+            sig_entity.extra_state_attributes,
+            {
+                "playing": True,
+                "stages": self.client.state.signal_path_stages,
+            },
+        )
 
 
 if __name__ == "__main__":

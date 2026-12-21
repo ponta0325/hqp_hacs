@@ -1,6 +1,6 @@
 /**
  * HQPlayer Status Lovelace Card
- * Displays HQPTuner-style Signal Path bar and compact Limits / Apod readout.
+ * Displays 3-tier HQPTuner-style Signal Path (Source -> DSP -> Output) and Limits / Apod.
  */
 
 const ENTITY_PATTERNS = {
@@ -71,6 +71,42 @@ class HQPlayerStatusCard extends HTMLElement {
     return resolved;
   }
 
+  _buildChip(st, { inline = false } = {}) {
+    const valText = st && st.value ? String(st.value) : DASH;
+    const isDash = valText === DASH;
+    const chip = document.createElement("span");
+    chip.className = [
+      "chip",
+      inline ? "chip-inline" : "",
+      st && st.hero ? "chip-hero" : "",
+      isDash ? "chip-dash" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (st && st.stage) {
+      chip.dataset.stage = String(st.stage);
+    }
+
+    const lbl = document.createElement("span");
+    lbl.className = "chip-label";
+    lbl.textContent = st && st.label ? String(st.label) : "";
+
+    const val = document.createElement("span");
+    val.className = "chip-val";
+    val.textContent = valText;
+    val.title = valText;
+
+    chip.appendChild(lbl);
+    chip.appendChild(val);
+    return chip;
+  }
+
+  _makeVLink() {
+    const vlink = document.createElement("div");
+    vlink.className = "v-link";
+    return vlink;
+  }
+
   _updateFromHass() {
     if (!this._hass || !this._hass.states) return;
     const states = this._hass.states;
@@ -84,7 +120,7 @@ class HQPlayerStatusCard extends HTMLElement {
     const sigAttrs = (sigEntity && sigEntity.attributes) || {};
     const playing = Boolean(sigAttrs.playing);
     const stages =
-      Array.isArray(sigAttrs.stages) && sigAttrs.stages.length > 0
+      Array.isArray(sigAttrs.stages) && sigAttrs.stages.length >= 2
         ? sigAttrs.stages
         : DORMANT_STAGES;
 
@@ -97,54 +133,79 @@ class HQPlayerStatusCard extends HTMLElement {
     if (sig === this._lastSig) return;
     this._lastSig = sig;
 
+    const sourceStage = stages[0];
+    const outputStage = stages[stages.length - 1];
+    const dspStages = stages.slice(1, -1);
+
     const pathEl = this.shadowRoot.querySelector(".signal-path");
     if (pathEl) {
       pathEl.className = `signal-path ${playing ? "live" : "idle"}`;
       pathEl.replaceChildren();
 
-      stages.forEach((st, idx) => {
-        if (idx > 0) {
-          const link = document.createElement("span");
-          link.className = "link";
-          pathEl.appendChild(link);
-        }
-        const valText = st && st.value ? String(st.value) : DASH;
-        const isDash = valText === DASH;
-        const chip = document.createElement("span");
-        chip.className = [
-          "chip",
-          st && st.hero ? "chip-hero" : "",
-          isDash ? "chip-dash" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        if (st && st.stage) {
-          chip.dataset.stage = String(st.stage);
-        }
+      // Tier 1: Source (single-line chip)
+      const tier1 = document.createElement("div");
+      tier1.className = "tier-row";
+      tier1.appendChild(this._buildChip(sourceStage, { inline: true }));
+      pathEl.appendChild(tier1);
 
-        const lbl = document.createElement("span");
-        lbl.className = "chip-label";
-        lbl.textContent = st && st.label ? String(st.label) : "";
+      if (dspStages.length > 0) {
+        pathEl.appendChild(this._makeVLink());
 
-        const val = document.createElement("span");
-        val.className = "chip-val";
-        val.textContent = valText;
+        // Tier 2: Subtly framed horizontal DSP chain
+        const dspFrame = document.createElement("div");
+        dspFrame.className = "dsp-frame";
+        const dspChain = document.createElement("div");
+        dspChain.className = "dsp-chain";
+        dspStages.forEach((st, idx) => {
+          if (idx > 0) {
+            const hlink = document.createElement("span");
+            hlink.className = "h-link";
+            dspChain.appendChild(hlink);
+          }
+          dspChain.appendChild(this._buildChip(st));
+        });
+        dspFrame.appendChild(dspChain);
+        pathEl.appendChild(dspFrame);
 
-        chip.appendChild(lbl);
-        chip.appendChild(val);
-        pathEl.appendChild(chip);
-      });
-    }
+        pathEl.appendChild(this._makeVLink());
+      } else {
+        pathEl.appendChild(this._makeVLink());
+      }
 
-    const clipsEl = this.shadowRoot.querySelector(".val-clips");
-    const apodEl = this.shadowRoot.querySelector(".val-apod");
-    if (clipsEl) {
-      clipsEl.textContent = String(clipsNum);
-      clipsEl.classList.toggle("warn-red", clipsNum > 0);
-    }
-    if (apodEl) {
-      apodEl.textContent = String(apodNum);
-      apodEl.classList.toggle("warn-amber", apodNum > 10);
+      // Tier 3: Output (single-line hero chip) + right-aligned Limits / Apod
+      const tier3 = document.createElement("div");
+      tier3.className = "tier-row tier-bottom";
+      tier3.appendChild(this._buildChip(outputStage, { inline: true }));
+
+      const meta = document.createElement("div");
+      meta.className = "meta-strip";
+
+      const clipsItem = document.createElement("span");
+      clipsItem.className = "meta-item";
+      const clipsLbl = document.createElement("span");
+      clipsLbl.className = "meta-label";
+      clipsLbl.textContent = "Limits";
+      const clipsVal = document.createElement("span");
+      clipsVal.className = `meta-val${clipsNum > 0 ? " warn-red" : ""}`;
+      clipsVal.textContent = String(clipsNum);
+      clipsItem.appendChild(clipsLbl);
+      clipsItem.appendChild(clipsVal);
+
+      const apodItem = document.createElement("span");
+      apodItem.className = "meta-item";
+      const apodLbl = document.createElement("span");
+      apodLbl.className = "meta-label";
+      apodLbl.textContent = "Apod";
+      const apodVal = document.createElement("span");
+      apodVal.className = `meta-val${apodNum > 10 ? " warn-amber" : ""}`;
+      apodVal.textContent = String(apodNum);
+      apodItem.appendChild(apodLbl);
+      apodItem.appendChild(apodVal);
+
+      meta.appendChild(clipsItem);
+      meta.appendChild(apodItem);
+      tier3.appendChild(meta);
+      pathEl.appendChild(tier3);
     }
   }
 
@@ -161,21 +222,38 @@ class HQPlayerStatusCard extends HTMLElement {
         }
         ha-card {
           overflow: hidden;
-          padding: 12px 14px 10px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
+          padding: 12px 14px;
         }
         .signal-path {
           display: flex;
-          align-items: stretch;
-          flex-wrap: wrap;
-          gap: 6px 0;
+          flex-direction: column;
           width: 100%;
           transition: opacity 0.2s ease;
         }
         .signal-path.idle {
           opacity: 0.55;
+        }
+        .tier-row {
+          display: flex;
+          align-items: center;
+          min-width: 0;
+        }
+        .tier-bottom {
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px 12px;
+        }
+        .dsp-frame {
+          border: 1px solid var(--hqp-line);
+          border-radius: 10px;
+          padding: 7px 8px;
+          background: rgba(255, 255, 255, 0.02);
+          overflow-x: auto;
+        }
+        .dsp-chain {
+          display: flex;
+          align-items: stretch;
+          min-width: 0;
         }
         .chip {
           display: inline-flex;
@@ -188,6 +266,11 @@ class HQPlayerStatusCard extends HTMLElement {
           padding: 5px 9px;
           min-width: 0;
           max-width: 100%;
+        }
+        .chip-inline {
+          flex-direction: row;
+          align-items: baseline;
+          gap: 8px;
         }
         .chip-label {
           font-size: 10px;
@@ -222,19 +305,28 @@ class HQPlayerStatusCard extends HTMLElement {
         .signal-path.live .chip-hero .chip-val {
           color: var(--hqp-accent);
         }
-        .link {
+        .v-link {
+          width: 2px;
+          height: 12px;
+          margin-left: 22px;
+          background: var(--hqp-line);
+          position: relative;
+          overflow: hidden;
+        }
+        .h-link {
           flex: 1 1 10px;
           min-width: 8px;
           align-self: center;
           height: 2px;
           background: var(--hqp-line);
-        }
-        .signal-path.live .link {
-          background: var(--hqp-accent);
           position: relative;
           overflow: hidden;
         }
-        .signal-path.live .link::after {
+        .signal-path.live .v-link,
+        .signal-path.live .h-link {
+          background: var(--hqp-accent);
+        }
+        .signal-path.live .h-link::after {
           content: "";
           position: absolute;
           inset: 0;
@@ -244,9 +336,21 @@ class HQPlayerStatusCard extends HTMLElement {
             rgba(255, 255, 255, 0.7),
             transparent
           );
-          animation: signal-flow 6s linear infinite;
+          animation: signal-flow-h 6s linear infinite;
         }
-        @keyframes signal-flow {
+        .signal-path.live .v-link::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          background: linear-gradient(
+            180deg,
+            transparent,
+            rgba(255, 255, 255, 0.7),
+            transparent
+          );
+          animation: signal-flow-v 3s linear infinite;
+        }
+        @keyframes signal-flow-h {
           from {
             transform: translateX(-100%);
           }
@@ -254,21 +358,26 @@ class HQPlayerStatusCard extends HTMLElement {
             transform: translateX(100%);
           }
         }
+        @keyframes signal-flow-v {
+          from {
+            transform: translateY(-100%);
+          }
+          to {
+            transform: translateY(100%);
+          }
+        }
         @media (prefers-reduced-motion: reduce) {
-          .signal-path.live .link::after {
+          .signal-path.live .h-link::after,
+          .signal-path.live .v-link::after {
             display: none;
           }
         }
         .meta-strip {
-          display: flex;
-          align-items: center;
-          justify-content: flex-end;
-          gap: 16px;
-          padding-top: 8px;
-          border-top: 1px solid var(--hqp-line);
-          font-size: 12px;
+          display: inline-flex;
+          align-items: baseline;
+          gap: 14px;
           font-variant-numeric: tabular-nums;
-          color: var(--hqp-muted);
+          margin-left: auto;
         }
         .meta-item {
           display: inline-flex;
@@ -296,16 +405,6 @@ class HQPlayerStatusCard extends HTMLElement {
       </style>
       <ha-card>
         <div class="signal-path idle"></div>
-        <div class="meta-strip">
-          <span class="meta-item">
-            <span class="meta-label">Limits</span>
-            <span class="meta-val val-clips">0</span>
-          </span>
-          <span class="meta-item">
-            <span class="meta-label">Apod</span>
-            <span class="meta-val val-apod">0</span>
-          </span>
-        </div>
       </ha-card>
     `;
   }
@@ -320,6 +419,6 @@ if (!window.customCards.some((c) => c.type === "hqplayer-status-card")) {
   window.customCards.push({
     type: "hqplayer-status-card",
     name: "HQPlayer Status Card",
-    description: "Displays HQPTuner-style signal path and Limits / Apod counters.",
+    description: "Displays 3-tier HQPTuner-style signal path and Limits / Apod counters.",
   });
 }

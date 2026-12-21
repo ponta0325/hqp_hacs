@@ -298,6 +298,9 @@ class HQPlayerStatusCard extends HTMLElement {
           font-weight: 400;
           color: var(--hqp-muted);
         }
+        .signal-path.live .chip[data-stage="source"] {
+          border-color: var(--hqp-accent);
+        }
         .signal-path.live .chip-hero {
           border-color: var(--hqp-accent);
           box-shadow: 0 0 10px color-mix(in srgb, var(--hqp-accent) 28%, transparent);

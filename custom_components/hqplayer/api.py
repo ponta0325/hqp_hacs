@@ -1,43 +1,46 @@
-"""Asyncio TCP 4321 XML-over-TCP client for HQPlayer Control API."""
+"""Async REST API client for HQPTuner (default Port 8092, stdlib + aiohttp session)."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from http.cookies import SimpleCookie
+import json
 import logging
-import xml.etree.ElementTree as ET
-from xml.sax.saxutils import quoteattr
+from typing import Any
+from urllib.parse import quote, urlsplit
 
-from .const import DEFAULT_CONFIG_PROFILE, DEFAULT_PORT, DEFAULT_TIMEOUT
+from .const import DEFAULT_HQPTUNER_PORT, DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
+
+_LOGIN_COOKIE_NAME = "hqptuner_login"
 
 _STATE_MAP = {
     "0": "stopped",
     "1": "paused",
     "2": "playing",
 }
-_MAX_XML_BYTES = 1_048_576
 
 
-class HQPlayerError(Exception):
-    """Base exception for HQPlayer API errors."""
+class HQPTunerError(Exception):
+    """Base exception for HQPTuner REST API errors."""
 
 
-class HQPlayerConnectionError(HQPlayerError):
-    """Raised when connection to HQPlayer fails or drops."""
+class HQPTunerConnectionError(HQPTunerError):
+    """Raised when HQPTuner is unreachable or times out."""
 
 
-class HQPlayerCommandError(HQPlayerError):
-    """Raised when HQPlayer returns a non-OK command result."""
+class HQPTunerAuthError(HQPTunerError):
+    """Raised when HQPTuner requires login or rejects credentials."""
 
 
 @dataclass
 class HQPlayerState:
-    """Snapshot of HQPlayer engine state and available options."""
+    """Snapshot of HQPlayer / HQPTuner state and available options."""
 
     state: str = "unknown"
+    active_chain: str | None = None
     volume: float | None = None
     volume_min: float | None = None
     volume_max: float | None = None
@@ -50,6 +53,7 @@ class HQPlayerState:
     matrix_profile: str | None = None
     junk_filter: str | None = None
     config_profile: str | None = None
+    live_preset: str | None = None
     input_sample_rate: str | None = None
     output_sample_rate: str | None = None
     input_format: str | None = None
@@ -69,579 +73,652 @@ class HQPlayerState:
     matrix_profiles: list[str] = field(default_factory=list)
     junk_filters: list[str] = field(default_factory=list)
     config_profiles: list[str] = field(default_factory=list)
+    live_presets: list[str] = field(default_factory=list)
 
 
-class HQPlayerClient:
-    """Asyncio client for HQPlayer Control API (TCP 4321 / XML-over-TCP)."""
+def build_hqptuner_base_url(
+    url: str, port: int | None = DEFAULT_HQPTUNER_PORT
+) -> str:
+    """Normalize an HQPTuner host/URL and optional port into a base URL."""
+    raw = url.strip()
+    if not raw:
+        raise ValueError("HQPTuner URL must not be empty")
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        raise ValueError(f"HQPTuner URL contains invalid whitespace: {url!r}")
+
+    if "://" not in raw:
+        if raw.count(":") > 1 and not raw.startswith("["):
+            raw = f"[{raw}]"
+        raw = f"http://{raw}"
+
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported HQPTuner URL scheme: {parsed.scheme!r}")
+
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError(f"HQPTuner URL is missing a hostname: {url!r}")
+
+    parsed_port = parsed.port
+    if parsed_port is None and port is not None:
+        effective_port = int(port)
+        if not 1 <= effective_port <= 65535:
+            raise ValueError(f"Invalid HQPTuner port: {port!r}")
+    else:
+        effective_port = parsed_port
+
+    host_part = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = (
+        f"{host_part}:{effective_port}" if effective_port is not None else host_part
+    )
+    base_path = parsed.path.rstrip("/")
+    return f"{scheme}://{netloc}{base_path}"
+
+
+def extract_hostname(url: str) -> str:
+    """Extract hostname from a normalized or raw HQPTuner URL."""
+    base = build_hqptuner_base_url(url, None)
+    parsed = urlsplit(base)
+    return parsed.hostname or ""
+
+
+def parse_profiles_from_config(payload: dict[str, Any]) -> tuple[list[str], str | None]:
+    """Extract (profiles, active_profile) from HQPTuner GET /api/config JSON."""
+    if not isinstance(payload, dict):
+        return [], None
+    data = payload["data"] if isinstance(payload.get("data"), dict) else payload
+    if not isinstance(data, dict):
+        return [], None
+
+    profiles_obj = data.get("profiles")
+    options = (
+        profiles_obj.get("options", []) if isinstance(profiles_obj, dict) else []
+    )
+    profiles: list[str] = []
+    if isinstance(options, list):
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            name = str(opt.get("value", "")).strip()
+            if name and name not in profiles:
+                profiles.append(name)
+
+    active_raw = data.get("active")
+    if active_raw is None and isinstance(profiles_obj, dict):
+        active_raw = profiles_obj.get("value")
+    active = str(active_raw).strip() if active_raw is not None else ""
+    active_name: str | None = active or None
+    if active_name and active_name not in profiles:
+        profiles.append(active_name)
+
+    return profiles, active_name
+
+
+def parse_live_presets(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract live preset records from GET /api/livepresets JSON."""
+    if not isinstance(payload, dict):
+        return []
+    presets = payload.get("presets")
+    if not isinstance(presets, list):
+        return []
+    return [p for p in presets if isinstance(p, dict) and p.get("name")]
+
+
+def match_active_live_preset(
+    presets: list[dict[str, Any]],
+    *,
+    active_chain: str | None,
+    output_mode: str | None,
+    filter_1x: str | None,
+    filter_nx: str | None,
+    shaper: str | None,
+    junk_filter: str | None,
+    preferred_name: str | None = None,
+) -> str | None:
+    """Match current live DSP settings against saved HQPTuner live presets."""
+    current_by_field = {
+        "mode": output_mode,
+        "filter1x": filter_1x,
+        "oversampling1x": filter_1x,
+        "filter": filter_nx,
+        "oversampling": filter_nx,
+        "dither": shaper,
+        "modulator": shaper,
+        "junk_filter": junk_filter,
+    }
+    matches: list[tuple[int, str]] = []
+    for preset in presets:
+        name = str(preset.get("name", "")).strip()
+        if not name:
+            continue
+        chain = preset.get("chain")
+        if chain and active_chain and str(chain).lower() != active_chain.lower():
+            continue
+        names_map = preset.get("names")
+        if not isinstance(names_map, dict) or not names_map:
+            continue
+        matched_count = 0
+        all_match = True
+        for field_key, expected in names_map.items():
+            if field_key not in current_by_field:
+                continue
+            actual = current_by_field[field_key]
+            if actual is None or str(actual) != str(expected):
+                all_match = False
+                break
+            matched_count += 1
+        if all_match and matched_count > 0:
+            matches.append((matched_count, name))
+
+    if not matches:
+        return None
+    if preferred_name and any(name == preferred_name for _, name in matches):
+        return preferred_name
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return matches[0][1]
+
+
+def _mode_name_to_form_value(name: str) -> str:
+    """Translate HQPlayer mode display name to HQPTuner live-lane form value."""
+    low = name.strip().lower()
+    if low == "pcm":
+        return "pcm"
+    if low.startswith("sdm") or "dsd" in low:
+        return "sdm"
+    if low in ("[source]", "source", "auto"):
+        return "auto"
+    return low
+
+
+def _extract_login_cookie(resp: Any) -> str | None:
+    """Extract hqptuner_login cookie value from an aiohttp-like response."""
+    cookies = getattr(resp, "cookies", None)
+    if cookies is not None:
+        morsel = cookies.get(_LOGIN_COOKIE_NAME)
+        if morsel is not None:
+            val = getattr(morsel, "value", str(morsel))
+            if val:
+                return str(val)
+
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+
+    raw_headers: list[str] = []
+    getall = getattr(headers, "getall", None)
+    if callable(getall):
+        raw_headers = list(getall("Set-Cookie", []))
+    else:
+        single = headers.get("Set-Cookie", "")
+        if single:
+            raw_headers = [single]
+
+    for header in raw_headers:
+        jar = SimpleCookie()
+        try:
+            jar.load(header)
+        except Exception:
+            continue
+        morsel = jar.get(_LOGIN_COOKIE_NAME)
+        if morsel is not None and morsel.value:
+            return morsel.value
+    return None
+
+
+def _extract_error_detail(body: str) -> str:
+    """Extract code/detail summary from an HQPTuner JSON error body."""
+    if not body:
+        return ""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return body.strip()[:200]
+    if not isinstance(parsed, dict):
+        return body.strip()[:200]
+    code = parsed.get("code")
+    detail = parsed.get("detail")
+    if code and detail:
+        return f"{code}: {detail}"
+    if detail:
+        return str(detail)
+    if code:
+        return str(code)
+    return ""
+
+
+def _parse_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class HQPTunerClient:
+    """Unified async HTTP client for HQPTuner REST API (default Port 8092)."""
 
     def __init__(
         self,
-        host: str,
-        port: int = DEFAULT_PORT,
+        url: str,
+        port: int | None = DEFAULT_HQPTUNER_PORT,
+        username: str = "",
+        password: str = "",
+        session: Any = None,
         timeout: float = DEFAULT_TIMEOUT,
+        load_timeout: float = DEFAULT_LOAD_TIMEOUT,
     ) -> None:
-        """Initialize the client."""
-        self.host = host
+        """Initialize the HQPTuner client."""
+        self.url = url
         self.port = port
+        self.username = username
+        self.password = password
+        self._session = session
         self.timeout = timeout
-        self._reader: asyncio.StreamReader | None = None
-        self._writer: asyncio.StreamWriter | None = None
-        self._lock = asyncio.Lock()
+        self.load_timeout = load_timeout
+        self.base_url = build_hqptuner_base_url(self.url, self.port) if self.url else ""
+        self._login_cookie: str | None = None
 
-        # Name <-> value / index mappings populated from Get* commands
-        self._filter_name_to_val: dict[str, str] = {}
-        self._filter_id_to_name: dict[str, str] = {}
-        self._current_filter_1x_idx: str | None = None
-        self._current_filter_nx_idx: str | None = None
-        self._shaper_name_to_val: dict[str, str] = {}
-        self._shaper_id_to_name: dict[str, str] = {}
-        self._mode_name_to_val: dict[str, str] = {}
-        self._mode_id_to_name: dict[str, str] = {}
-        self._rate_name_to_val: dict[str, str] = {}
-        self._rate_id_to_name: dict[str, str] = {}
-        self._junk_filter_name_to_val: dict[str, str] = {}
-        self._junk_filter_val_to_name: dict[str, str] = {}
-        self._options_loaded = False
+        # Cached name -> domain mappings from /api/enumerations
+        self._active_chain: str | None = None
+        self._filter_name_to_value: dict[str, str] = {}
+        self._filter_idx_to_name: dict[str, str] = {}
+        self._shaper_name_to_value: dict[str, str] = {}
+        self._shaper_idx_to_name: dict[str, str] = {}
+        self._mode_idx_to_name: dict[str, str] = {}
+        self._junk_name_to_idx: dict[str, str] = {}
+        self._junk_idx_to_name: dict[str, str] = {}
+        self._last_live_preset: str | None = None
 
     @property
-    def connected(self) -> bool:
-        """Return True if socket is currently open."""
-        return self._writer is not None and not self._writer.is_closing()
+    def configured(self) -> bool:
+        """Return True when an HQPTuner base URL is configured."""
+        return bool(self.base_url)
 
-    async def connect(self) -> None:
-        """Open TCP connection to HQPlayer."""
-        if self.connected:
-            return
+    async def _send_once(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        timeout: float,
+    ) -> tuple[int, str, str | None]:
+        """Execute a single HTTP request with timeout and optional login cookie."""
+        if self._session is None:
+            raise HQPTunerConnectionError("HTTP client session is not initialized")
+
+        kwargs: dict[str, Any] = {"allow_redirects": False}
+        if self._login_cookie:
+            kwargs["headers"] = {"Cookie": f"{_LOGIN_COOKIE_NAME}={self._login_cookie}"}
+        if json_body is not None:
+            kwargs["json"] = json_body
+
+        async def _do_request() -> tuple[int, str, str | None]:
+            async with self._session.request(method, url, **kwargs) as resp:
+                body_text = await resp.text()
+                cookie = _extract_login_cookie(resp)
+                return resp.status, body_text, cookie
+
         try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port),
-                timeout=self.timeout,
-            )
-        except (OSError, TimeoutError) as err:
-            self._reader = None
-            self._writer = None
-            raise HQPlayerConnectionError(
-                f"Failed to connect to {self.host}:{self.port}: {err}"
+            return await asyncio.wait_for(_do_request(), timeout=timeout)
+        except Exception as err:
+            raise HQPTunerConnectionError(
+                f"Failed to connect to HQPTuner at {url}: {err}"
             ) from err
 
-    async def disconnect(self) -> None:
-        """Close TCP connection."""
-        if self._writer is not None:
-            try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except OSError:
-                pass
-            finally:
-                self._reader = None
-                self._writer = None
-
-    async def _send_command(
-        self, xml_command: str, *, check_result: bool = False
-    ) -> ET.Element:
-        """Send an XML command and read a single complete XML response element."""
-        async with self._lock:
-            payload = f'<?xml version="1.0" encoding="UTF-8"?>{xml_command}\n'.encode(
-                "utf-8"
+    async def _login(self) -> None:
+        """Authenticate against POST /api/login and store session cookie."""
+        if not self.username:
+            raise HQPTunerAuthError(
+                "HQPTuner requires authentication; configure username and password"
             )
-            last_err: Exception | None = None
-            for attempt in range(2):
-                was_connected = self.connected
-                if not was_connected:
-                    await self.connect()
 
-                assert self._reader is not None
-                assert self._writer is not None
-
-                try:
-                    self._writer.write(payload)
-                    await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
-                    resp = await asyncio.wait_for(
-                        self._read_xml_element(self._reader),
-                        timeout=self.timeout,
-                    )
-                    result = resp.attrib.get("result")
-                    if result not in (None, "OK"):
-                        _LOGGER.warning(
-                            "HQPlayer command %s returned: %s",
-                            xml_command,
-                            ET.tostring(resp, encoding="unicode"),
-                        )
-                        if check_result:
-                            detail = (resp.text or "").strip()
-                            msg = (
-                                f"HQPlayer command {xml_command} failed with result={result!r}"
-                            )
-                            if detail:
-                                msg += f" ({detail})"
-                            raise HQPlayerCommandError(msg)
-                    return resp
-                except (OSError, TimeoutError, EOFError, ET.ParseError, ValueError) as err:
-                    await self.disconnect()
-                    last_err = err
-                    if was_connected and attempt == 0:
-                        _LOGGER.debug(
-                            "Reconnecting after idle socket error (%s): %s",
-                            xml_command,
-                            err,
-                        )
-                        continue
-                    break
-
-            raise HQPlayerConnectionError(
-                f"Communication error with {self.host}:{self.port}: {last_err}"
-            ) from last_err
-
-    @staticmethod
-    async def _read_xml_element(reader: asyncio.StreamReader) -> ET.Element:
-        """Read from stream until a complete root XML element is parsed."""
-        parser = ET.XMLPullParser(events=("start", "end"))
-        depth = 0
-        total_bytes = 0
-        root: ET.Element | None = None
-
-        while True:
-            chunk = await reader.read(4096)
-            if not chunk:
-                raise EOFError("Connection closed by HQPlayer")
-            total_bytes += len(chunk)
-            if total_bytes > _MAX_XML_BYTES:
-                raise ValueError("XML response exceeded maximum size")
-            parser.feed(chunk)
-            for event, elem in parser.read_events():
-                if event == "start":
-                    if depth == 0:
-                        root = elem
-                    depth += 1
-                elif event == "end":
-                    depth -= 1
-                    if depth == 0 and root is not None:
-                        return root
-
-    @staticmethod
-    def _parse_int(value: str | None) -> int | None:
-        """Safely parse an int attribute."""
-        if value is None or value == "":
-            return None
-        try:
-            return int(value)
-        except ValueError:
-            return None
-
-    @staticmethod
-    def _parse_float(value: str | None) -> float | None:
-        """Safely parse a float attribute."""
-        if value is None or value == "":
-            return None
-        try:
-            return float(value)
-        except ValueError:
-            return None
-
-    async def get_status(self) -> ET.Element:
-        """Fetch raw Status XML element."""
-        return await self._send_command("<Status/>")
-
-    async def get_state(self) -> ET.Element:
-        """Fetch raw State XML element."""
-        return await self._send_command("<State/>")
-
-    async def get_filters(self) -> tuple[list[str], list[str]]:
-        """Fetch available filters (<FiltersItem>)."""
-        resp = await self._send_command("<GetFilters/>")
-        names: list[str] = []
-        n2k: dict[str, str] = {}
-        k2n: dict[str, str] = {}
-        for child in resp.findall(".//FiltersItem"):
-            name = child.attrib.get("name")
-            idx = child.attrib.get("index")
-            if name and idx is not None:
-                names.append(name)
-                n2k[name] = idx
-                k2n[idx] = name
-        self._filter_name_to_val = n2k
-        self._filter_id_to_name = k2n
-        return names, list(names)
-
-    async def get_shapers(self) -> list[str]:
-        """Fetch available shapers / modulators (<ShapersItem>)."""
-        resp = await self._send_command("<GetShapers/>")
-        names: list[str] = []
-        n2k: dict[str, str] = {}
-        k2n: dict[str, str] = {}
-        for child in resp.findall(".//ShapersItem"):
-            name = child.attrib.get("name")
-            idx = child.attrib.get("index")
-            if name and idx is not None:
-                names.append(name)
-                n2k[name] = idx
-                k2n[idx] = name
-        self._shaper_name_to_val = n2k
-        self._shaper_id_to_name = k2n
-        return names
-
-    async def get_output_modes(self) -> list[str]:
-        """Fetch available output modes (<ModesItem>)."""
-        resp = await self._send_command("<GetModes/>")
-        names: list[str] = []
-        n2k: dict[str, str] = {}
-        k2n: dict[str, str] = {}
-        for child in resp.findall(".//ModesItem"):
-            name = child.attrib.get("name")
-            idx = child.attrib.get("index")
-            if name and idx is not None:
-                names.append(name)
-                n2k[name] = idx
-                k2n[idx] = name
-        self._mode_name_to_val = n2k
-        self._mode_id_to_name = k2n
-        return names
-
-    async def get_sample_rates(self) -> list[str]:
-        """Fetch available sample rates (<RatesItem>)."""
-        resp = await self._send_command("<GetRates/>")
-        names: list[str] = []
-        n2k: dict[str, str] = {}
-        k2n: dict[str, str] = {}
-        for child in resp.findall(".//RatesItem"):
-            name = child.attrib.get("name")
-            val = child.attrib.get("value")
-            if name and val is not None:
-                names.append(name)
-                n2k[name] = val
-                k2n[val] = name
-        self._rate_name_to_val = n2k
-        self._rate_id_to_name = k2n
-        return names
-
-    async def get_matrix_profiles(self) -> list[str]:
-        """Fetch available matrix profiles (<MatrixListProfiles/>) sorted A-Z."""
-        resp = await self._send_command("<MatrixListProfiles/>")
-        profiles = [
-            child.attrib["name"]
-            for child in resp.findall("MatrixProfile")
-            if child.attrib.get("name")
-        ]
-        return sorted(profiles, key=str.casefold)
-
-    async def get_matrix_profile(self) -> str | None:
-        """Fetch currently active matrix profile (<MatrixGetProfile/>)."""
-        resp = await self._send_command("<MatrixGetProfile/>")
-        return resp.attrib.get("value")
-
-    async def get_junk_filters(self) -> list[str]:
-        """Fetch available playback/junk filters (<JunkFiltersItem>)."""
-        resp = await self._send_command("<GetJunkFilters/>")
-        names: list[str] = []
-        n2v: dict[str, str] = {}
-        v2n: dict[str, str] = {}
-        for child in resp.findall(".//JunkFiltersItem"):
-            name = child.attrib.get("name")
-            idx = child.attrib.get("index")
-            if name and idx is not None:
-                names.append(name)
-                n2v[name] = idx
-                v2n[idx] = name
-        self._junk_filter_name_to_val = n2v
-        self._junk_filter_val_to_name = v2n
-        return names
-
-    async def get_configuration_list(self) -> tuple[list[str], str | None]:
-        """Fetch configuration profiles and active profile (<ConfigurationList/>)."""
-        try:
-            resp = await self._send_command("<ConfigurationList/>", check_result=True)
-        except HQPlayerError:
-            return [], None
-        active_raw = resp.attrib.get("active", "")
-        active_name = DEFAULT_CONFIG_PROFILE if active_raw == "" else active_raw
-        items = [
-            child.attrib["name"]
-            for child in resp.findall("ConfigurationItem")
-            if child.attrib.get("name")
-        ]
-        profiles = list(dict.fromkeys([DEFAULT_CONFIG_PROFILE, *items]))
-        if active_name not in profiles:
-            profiles.append(active_name)
-        return profiles, active_name
-
-    async def get_volume_range(self) -> tuple[float | None, float | None, bool]:
-        """Fetch volume range and enabled flag (<VolumeRange/>)."""
-        resp = await self._send_command("<VolumeRange/>")
-        return (
-            self._parse_float(resp.attrib.get("min")),
-            self._parse_float(resp.attrib.get("max")),
-            resp.attrib.get("enabled", "1") == "1",
+        login_url = f"{self.base_url}/api/login"
+        status, body, cookie = await self._send_once(
+            "POST",
+            login_url,
+            json_body={
+                "username": self.username,
+                "password": self.password,
+                "remember": False,
+            },
+            timeout=self.timeout,
         )
+        if status in (401, 403):
+            detail = _extract_error_detail(body)
+            msg = f"HQPTuner login failed (HTTP {status})"
+            if detail:
+                msg += f": {detail}"
+            raise HQPTunerAuthError(msg)
+        if status >= 400:
+            detail = _extract_error_detail(body)
+            msg = f"POST /api/login returned HTTP {status}"
+            if detail:
+                msg += f": {detail}"
+            raise HQPTunerError(msg)
+        if not cookie:
+            raise HQPTunerAuthError(
+                "HQPTuner login succeeded without returning a session cookie"
+            )
+        self._login_cookie = cookie
 
-    def invalidate_options_cache(self) -> None:
-        """Mark cached option lists as stale so the next poll refreshes them."""
-        self._options_loaded = False
-
-    def apply_status_metrics(
-        self, status_el: ET.Element, current: HQPlayerState
-    ) -> HQPlayerState:
-        """Update playback state, I/O sample rates/formats, apod, and clips from <Status>."""
-        s_attrs = status_el.attrib
-        meta = status_el.find("metadata")
-        meta_attrs = meta.attrib if meta is not None else {}
-
-        raw_state = s_attrs.get("state")
-        state_str = (
-            _STATE_MAP.get(raw_state, raw_state)
-            if raw_state is not None
-            else current.state
-        )
-        input_sr = meta_attrs.get("samplerate")
-        input_bits_raw = meta_attrs.get("bits")
-        input_bits = f"{input_bits_raw}bit" if input_bits_raw else None
-        sdm = meta_attrs.get("sdm")
-        input_fmt = "DSD" if sdm == "1" else ("PCM" if sdm == "0" else None)
-        output_sr = s_attrs.get("active_rate")
-        output_fmt = s_attrs.get("active_mode")
-        active_bits = s_attrs.get("active_bits")
-        output_bits = f"{active_bits}bit" if active_bits else None
-        apod = self._parse_int(s_attrs.get("apod"))
-        clips = self._parse_int(s_attrs.get("clips"))
-        active_filter = s_attrs.get("active_filter")
-        active_shaper = s_attrs.get("active_shaper")
-        junk_val = s_attrs.get("filter_junk")
-
-        return replace(
-            current,
-            state=state_str,
-            junk_filter=(
-                self._junk_filter_val_to_name.get(junk_val, junk_val)
-                if junk_val is not None
-                else current.junk_filter
-            ),
-            input_sample_rate=input_sr,
-            input_format=input_fmt,
-            input_bits=input_bits,
-            output_sample_rate=output_sr,
-            output_format=output_fmt,
-            output_bits=output_bits,
-            active_filter=active_filter if active_filter else current.active_filter,
-            active_shaper=active_shaper if active_shaper else current.active_shaper,
-            apod=apod if apod is not None else current.apod,
-            clips=clips if clips is not None else current.clips,
-        )
-
-    async def subscribe_status(
+    async def _request_json(
         self,
-        on_status: Callable[[ET.Element], Awaitable[None]],
-        stop_event: asyncio.Event,
+        method: str,
+        path: str,
         *,
-        on_connect: Callable[[], Awaitable[None]] | None = None,
-        on_disconnect: Callable[[], Awaitable[None]] | None = None,
-    ) -> None:
-        """Maintain a dedicated <Status subscribe="1"/> stream until stopped."""
-        while not stop_event.is_set():
-            writer: asyncio.StreamWriter | None = None
+        json_body: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Send an HTTP request and parse JSON response, logging in on 401 once."""
+        if self._session is None:
+            raise HQPTunerConnectionError("HTTP client session is not initialized")
+        if not self.base_url:
+            raise HQPTunerError("HQPTuner URL is not configured")
+
+        url = f"{self.base_url}{path}"
+        eff_timeout = self.timeout if timeout is None else timeout
+        status, body, _cookie = await self._send_once(
+            method, url, json_body=json_body, timeout=eff_timeout
+        )
+
+        if status == 401:
+            self._login_cookie = None
+            await self._login()
+            status, body, _cookie = await self._send_once(
+                method, url, json_body=json_body, timeout=eff_timeout
+            )
+            if status == 401:
+                raise HQPTunerAuthError(
+                    "HQPTuner rejected authenticated request (HTTP 401)"
+                )
+
+        if status >= 400:
+            detail = _extract_error_detail(body)
+            msg = f"{method} {path} returned HTTP {status}"
+            if detail:
+                msg += f": {detail}"
+            raise HQPTunerError(msg)
+
+        try:
+            parsed = json.loads(body)
+        except ValueError as err:
+            raise HQPTunerError(f"{method} {path} returned invalid JSON: {err}") from err
+        if not isinstance(parsed, dict):
+            raise HQPTunerError(f"{method} {path} returned non-object JSON payload")
+        return parsed
+
+    async def get_health(self) -> dict[str, Any]:
+        """Fetch GET /api/health."""
+        return await self._request_json("GET", "/api/health", timeout=self.timeout)
+
+    async def get_profiles(self) -> tuple[list[str], str | None]:
+        """Fetch available presets and active preset from GET /api/config."""
+        payload = await self._request_json("GET", "/api/config", timeout=self.timeout)
+        return parse_profiles_from_config(payload)
+
+    async def fetch_state(self) -> HQPlayerState:
+        """Fetch full HQPlayer state, enumerations, profiles, and live presets."""
+        status_p, state_p, enums_p, volume_p = await asyncio.gather(
+            self._request_json("GET", "/api/status"),
+            self._request_json("GET", "/api/state"),
+            self._request_json("GET", "/api/enumerations"),
+            self._request_json("GET", "/api/volume"),
+        )
+
+        async def _optional(path: str) -> dict[str, Any] | None:
             try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(self.host, self.port),
-                    timeout=self.timeout,
-                )
-                writer.write(
-                    b'<?xml version="1.0" encoding="UTF-8"?><Status subscribe="1"/>\n'
-                )
-                await asyncio.wait_for(writer.drain(), timeout=self.timeout)
-                if on_connect is not None:
-                    await on_connect()
-                while not stop_event.is_set():
-                    elem = await self._read_xml_element(reader)
-                    if elem.tag == "Status":
-                        await on_status(elem)
-            except asyncio.CancelledError:
+                return await self._request_json("GET", path)
+            except HQPTunerAuthError:
                 raise
-            except (OSError, TimeoutError, EOFError, ET.ParseError, ValueError) as err:
-                _LOGGER.debug("Status subscription disconnected: %s", err)
-                if not stop_event.is_set() and on_disconnect is not None:
-                    await on_disconnect()
-            finally:
-                if writer is not None:
-                    try:
-                        writer.close()
-                        await writer.wait_closed()
-                    except OSError:
-                        pass
+            except HQPTunerError as err:
+                _LOGGER.debug("Optional HQPTuner endpoint %s unavailable: %s", path, err)
+                return None
 
-            if not stop_event.is_set():
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=5.0)
-                except TimeoutError:
-                    pass
-
-    async def fetch_light_state(
-        self,
-        current: HQPlayerState | None,
-        *,
-        include_config_profiles: bool = True,
-    ) -> HQPlayerState:
-        """Fetch only lightweight state (<Status/>, <State/>, Matrix, VolumeRange)."""
-        if not self._options_loaded or current is None:
-            return await self.fetch_full_state(
-                include_config_profiles=include_config_profiles
-            )
-
-        status_el = await self.get_status()
-        state_el = await self.get_state()
-        matrix_current = await self.get_matrix_profile()
-        config_profiles, config_profile = (
-            await self.get_configuration_list()
-            if include_config_profiles
-            else ([], None)
-        )
-        vol_min, vol_max, vol_enabled = await self.get_volume_range()
-
-        return self._build_state(
-            status_el=status_el,
-            state_el=state_el,
-            filters_1x=current.filters_1x,
-            filters_nx=current.filters_nx,
-            shapers=current.shapers,
-            output_modes=current.output_modes,
-            sample_rates=current.sample_rates,
-            matrix_profiles=current.matrix_profiles,
-            matrix_current=matrix_current,
-            junk_filters=current.junk_filters,
-            config_profiles=config_profiles or current.config_profiles,
-            config_profile=config_profile,
-            vol_min=vol_min,
-            vol_max=vol_max,
-            vol_enabled=vol_enabled,
+        matrix_p, config_p, live_p = await asyncio.gather(
+            _optional("/api/matrix"),
+            _optional("/api/config"),
+            _optional("/api/livepresets"),
         )
 
-    async def fetch_full_state(
-        self, *, include_config_profiles: bool = True
-    ) -> HQPlayerState:
-        """Fetch current status, engine state, and all dynamic option lists."""
-        status_el = await self.get_status()
-        state_el = await self.get_state()
-        filters_1x, filters_nx = await self.get_filters()
-        shapers = await self.get_shapers()
-        output_modes = await self.get_output_modes()
-        sample_rates = await self.get_sample_rates()
-        matrix_profiles = await self.get_matrix_profiles()
-        matrix_current = await self.get_matrix_profile()
-        junk_filters = await self.get_junk_filters()
-        config_profiles, config_profile = (
-            await self.get_configuration_list()
-            if include_config_profiles
-            else ([], None)
-        )
-        vol_min, vol_max, vol_enabled = await self.get_volume_range()
-        self._options_loaded = True
-
-        return self._build_state(
-            status_el=status_el,
-            state_el=state_el,
-            filters_1x=filters_1x,
-            filters_nx=filters_nx,
-            shapers=shapers,
-            output_modes=output_modes,
-            sample_rates=sample_rates,
-            matrix_profiles=matrix_profiles,
-            matrix_current=matrix_current,
-            junk_filters=junk_filters,
-            config_profiles=config_profiles,
-            config_profile=config_profile,
-            vol_min=vol_min,
-            vol_max=vol_max,
-            vol_enabled=vol_enabled,
+        return self._assemble_state(
+            status_p=status_p,
+            state_p=state_p,
+            enums_p=enums_p,
+            volume_p=volume_p,
+            matrix_p=matrix_p,
+            config_p=config_p,
+            live_p=live_p,
         )
 
-    def _build_state(
+    def _assemble_state(
         self,
         *,
-        status_el: ET.Element,
-        state_el: ET.Element,
-        filters_1x: list[str],
-        filters_nx: list[str],
-        shapers: list[str],
-        output_modes: list[str],
-        sample_rates: list[str],
-        matrix_profiles: list[str],
-        matrix_current: str | None,
-        junk_filters: list[str],
-        config_profiles: list[str],
-        config_profile: str | None,
-        vol_min: float | None,
-        vol_max: float | None,
-        vol_enabled: bool,
+        status_p: dict[str, Any],
+        state_p: dict[str, Any],
+        enums_p: dict[str, Any],
+        volume_p: dict[str, Any],
+        matrix_p: dict[str, Any] | None,
+        config_p: dict[str, Any] | None,
+        live_p: dict[str, Any] | None,
     ) -> HQPlayerState:
-        """Assemble HQPlayerState from XML elements and option lists."""
+        """Assemble HQPlayerState and refresh cached enumeration lookup tables."""
+        status_wrap = status_p.get("data") if isinstance(status_p.get("data"), dict) else status_p
+        s_attrs = status_wrap.get("status") if isinstance(status_wrap.get("status"), dict) else {}
+        meta_attrs = status_wrap.get("metadata") if isinstance(status_wrap.get("metadata"), dict) else {}
 
-        s_attrs = status_el.attrib
-        st_attrs = state_el.attrib
-        meta = status_el.find("metadata")
-        meta_attrs = meta.attrib if meta is not None else {}
+        st_attrs = state_p.get("data") if isinstance(state_p.get("data"), dict) else state_p
+        en_data = enums_p.get("data") if isinstance(enums_p.get("data"), dict) else enums_p
 
-        raw_state = st_attrs.get("state") or s_attrs.get("state", "unknown")
-        state_str = _STATE_MAP.get(raw_state, raw_state)
+        output_modes: list[str] = []
+        mode_idx_to_name: dict[str, str] = {}
+        for item in en_data.get("modes") or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            idx = item.get("index")
+            if name and idx is not None:
+                output_modes.append(str(name))
+                mode_idx_to_name[str(idx)] = str(name)
+        self._mode_idx_to_name = mode_idx_to_name
 
-        filter_1x_val = st_attrs.get("filter1x") or st_attrs.get("filter")
-        filter_nx_val = st_attrs.get("filterNx") or st_attrs.get("filter")
-        self._current_filter_1x_idx = filter_1x_val
-        self._current_filter_nx_idx = filter_nx_val
-        shaper_val = st_attrs.get("shaper")
-        mode_val = st_attrs.get("mode") or st_attrs.get("active_mode")
-        rate_val = st_attrs.get("rate")
-        junk_val = st_attrs.get("filter_junk") or s_attrs.get("filter_junk")
+        filters: list[str] = []
+        filter_name_to_val: dict[str, str] = {}
+        filter_idx_to_name: dict[str, str] = {}
+        for item in en_data.get("filters") or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            idx = item.get("index")
+            val = item.get("value")
+            if name and idx is not None:
+                name_s = str(name)
+                filters.append(name_s)
+                filter_idx_to_name[str(idx)] = name_s
+                if val is not None:
+                    filter_name_to_val[name_s] = str(val)
+        self._filter_name_to_value = filter_name_to_val
+        self._filter_idx_to_name = filter_idx_to_name
 
-        input_sr = meta_attrs.get("samplerate")
+        shapers: list[str] = []
+        shaper_name_to_val: dict[str, str] = {}
+        shaper_idx_to_name: dict[str, str] = {}
+        for item in en_data.get("shapers") or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            idx = item.get("index")
+            val = item.get("value")
+            if name and idx is not None:
+                name_s = str(name)
+                shapers.append(name_s)
+                shaper_idx_to_name[str(idx)] = name_s
+                if val is not None:
+                    shaper_name_to_val[name_s] = str(val)
+        self._shaper_name_to_value = shaper_name_to_val
+        self._shaper_idx_to_name = shaper_idx_to_name
+
+        sample_rates: list[str] = []
+        for item in en_data.get("rates") or []:
+            if not isinstance(item, dict):
+                continue
+            rate = item.get("rate")
+            if rate is not None:
+                sample_rates.append("Auto" if str(rate) == "0" else str(rate))
+
+        junk_filters: list[str] = []
+        junk_name_to_idx: dict[str, str] = {}
+        junk_idx_to_name: dict[str, str] = {}
+        for item in en_data.get("junk_filters") or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            idx = item.get("index")
+            if name and idx is not None:
+                name_s = str(name)
+                junk_filters.append(name_s)
+                junk_name_to_idx[name_s] = str(idx)
+                junk_idx_to_name[str(idx)] = name_s
+        self._junk_name_to_idx = junk_name_to_idx
+        self._junk_idx_to_name = junk_idx_to_name
+
+        raw_state = st_attrs.get("state")
+        if raw_state is None:
+            raw_state = s_attrs.get("state", "unknown")
+        state_str = _STATE_MAP.get(str(raw_state), str(raw_state))
+
+        active_chain_raw = st_attrs.get("active_chain")
+        active_chain = str(active_chain_raw).lower() if active_chain_raw else None
+        if active_chain not in ("pcm", "sdm"):
+            am = str(s_attrs.get("active_mode") or "").lower()
+            if am.startswith("sdm") or "dsd" in am:
+                active_chain = "sdm"
+            elif am == "pcm":
+                active_chain = "pcm"
+            else:
+                active_chain = None
+        self._active_chain = active_chain
+
+        f1x_idx = st_attrs.get("filter1x") if st_attrs.get("filter1x") is not None else st_attrs.get("filter")
+        fnx_idx = st_attrs.get("filterNx") if st_attrs.get("filterNx") is not None else st_attrs.get("filter")
+        shaper_idx = st_attrs.get("shaper")
+        mode_idx = st_attrs.get("mode")
+        junk_idx = st_attrs.get("filter_junk") if st_attrs.get("filter_junk") is not None else s_attrs.get("filter_junk")
+
+        filter_1x = (
+            filter_idx_to_name.get(str(f1x_idx), str(f1x_idx))
+            if f1x_idx is not None
+            else (s_attrs.get("active_filter") or None)
+        )
+        filter_nx = (
+            filter_idx_to_name.get(str(fnx_idx), str(fnx_idx))
+            if fnx_idx is not None
+            else (s_attrs.get("active_filter") or None)
+        )
+        shaper = (
+            shaper_idx_to_name.get(str(shaper_idx), str(shaper_idx))
+            if shaper_idx is not None
+            else (s_attrs.get("active_shaper") or None)
+        )
+        output_mode = (
+            mode_idx_to_name.get(str(mode_idx))
+            if mode_idx is not None
+            else None
+        ) or (s_attrs.get("active_mode") or None)
+        junk_filter = (
+            junk_idx_to_name.get(str(junk_idx), str(junk_idx))
+            if junk_idx is not None
+            else None
+        )
+
+        vol = _parse_float(volume_p.get("volume") or st_attrs.get("volume") or s_attrs.get("volume"))
+        vol_min = _parse_float(volume_p.get("min"))
+        vol_max = _parse_float(volume_p.get("max"))
+        vol_enabled_raw = volume_p.get("enabled")
+        vol_enabled = str(vol_enabled_raw) == "1" if vol_enabled_raw is not None else True
+
+        matrix_profiles: list[str] = []
+        matrix_profile: str | None = None
+        if isinstance(matrix_p, dict):
+            m_data = matrix_p.get("data") if isinstance(matrix_p.get("data"), dict) else matrix_p
+            raw_live_profiles = m_data.get("live_profiles") or []
+            if isinstance(raw_live_profiles, list):
+                matrix_profiles = sorted(
+                    {str(p) for p in raw_live_profiles if p},
+                    key=str.casefold,
+                )
+            live_active = m_data.get("live_active")
+            if live_active:
+                matrix_profile = str(live_active)
+        if not matrix_profile and st_attrs.get("matrix_profile"):
+            matrix_profile = str(st_attrs["matrix_profile"])
+        if matrix_profile and matrix_profile not in matrix_profiles:
+            matrix_profiles = sorted([*matrix_profiles, matrix_profile], key=str.casefold)
+
+        config_profiles, config_profile = (
+            parse_profiles_from_config(config_p) if config_p is not None else ([], None)
+        )
+
+        live_records = parse_live_presets(live_p) if live_p is not None else []
+        live_presets = [str(r["name"]) for r in live_records]
+        live_preset = match_active_live_preset(
+            live_records,
+            active_chain=active_chain,
+            output_mode=output_mode,
+            filter_1x=filter_1x,
+            filter_nx=filter_nx,
+            shaper=shaper,
+            junk_filter=junk_filter,
+            preferred_name=self._last_live_preset,
+        )
+        if live_preset != self._last_live_preset:
+            self._last_live_preset = live_preset
+
+        input_sr = str(meta_attrs["samplerate"]) if meta_attrs.get("samplerate") is not None else None
         input_bits_raw = meta_attrs.get("bits")
-        input_bits = f"{input_bits_raw}bit" if input_bits_raw else None
+        input_bits = f"{input_bits_raw}bit" if input_bits_raw not in (None, "") else None
         sdm = meta_attrs.get("sdm")
-        input_fmt = "DSD" if sdm == "1" else ("PCM" if sdm == "0" else None)
-        output_sr = s_attrs.get("active_rate") or st_attrs.get("active_rate")
-        output_fmt = s_attrs.get("active_mode")
+        input_fmt = "DSD" if str(sdm) == "1" else ("PCM" if str(sdm) == "0" else None)
+
+        output_sr = (
+            str(s_attrs["active_rate"])
+            if s_attrs.get("active_rate") not in (None, "")
+            else (
+                str(st_attrs["active_rate"])
+                if st_attrs.get("active_rate") not in (None, "")
+                else None
+            )
+        )
+        output_fmt = str(s_attrs["active_mode"]) if s_attrs.get("active_mode") else None
         active_bits = s_attrs.get("active_bits")
-        output_bits = f"{active_bits}bit" if active_bits else None
+        output_bits = f"{active_bits}bit" if active_bits not in (None, "") else None
 
         return HQPlayerState(
             state=state_str,
-            volume=self._parse_float(
-                st_attrs.get("volume") or s_attrs.get("volume")
-            ),
+            active_chain=active_chain,
+            volume=vol,
             volume_min=vol_min,
             volume_max=vol_max,
             volume_enabled=vol_enabled,
-            filter_1x=(
-                self._filter_id_to_name.get(filter_1x_val, filter_1x_val)
-                if filter_1x_val is not None
-                else s_attrs.get("active_filter")
-            ),
-            filter_nx=(
-                self._filter_id_to_name.get(filter_nx_val, filter_nx_val)
-                if filter_nx_val is not None
-                else s_attrs.get("active_filter")
-            ),
-            shaper=(
-                self._shaper_id_to_name.get(shaper_val, shaper_val)
-                if shaper_val is not None
-                else s_attrs.get("active_shaper")
-            ),
-            output_mode=(
-                s_attrs.get("active_mode")
-                or (
-                    self._mode_id_to_name.get(mode_val, mode_val)
-                    if mode_val is not None
-                    else None
-                )
-            ),
-            sample_rate=(
-                self._rate_id_to_name.get(rate_val, rate_val)
-                if rate_val is not None
-                else output_sr
-            ),
-            matrix_profile=matrix_current or st_attrs.get("matrix_profile"),
-            junk_filter=(
-                self._junk_filter_val_to_name.get(junk_val, junk_val)
-                if junk_val is not None
-                else None
-            ),
+            filter_1x=filter_1x,
+            filter_nx=filter_nx,
+            shaper=shaper,
+            output_mode=output_mode,
+            sample_rate=output_sr,
+            matrix_profile=matrix_profile,
+            junk_filter=junk_filter,
             config_profile=config_profile,
+            live_preset=live_preset,
             input_sample_rate=input_sr,
             output_sample_rate=output_sr,
             input_format=input_fmt,
@@ -650,104 +727,109 @@ class HQPlayerClient:
             output_bits=output_bits,
             active_filter=s_attrs.get("active_filter") or None,
             active_shaper=s_attrs.get("active_shaper") or None,
-            apod=self._parse_int(s_attrs.get("apod")),
-            clips=self._parse_int(s_attrs.get("clips")),
-            filters_1x=filters_1x,
-            filters_nx=filters_nx,
+            apod=_parse_int(s_attrs.get("apod")),
+            clips=_parse_int(s_attrs.get("clips")),
+            filters_1x=filters,
+            filters_nx=list(filters),
             shapers=shapers,
             output_modes=output_modes,
             sample_rates=sample_rates,
             matrix_profiles=matrix_profiles,
             junk_filters=junk_filters,
             config_profiles=config_profiles,
+            live_presets=live_presets,
         )
 
-    async def set_volume(self, volume_db: float) -> None:
-        """Set volume in dB."""
-        await self._send_command(
-            f'<Volume value="{volume_db:.1f}"/>', check_result=True
-        )
-
-    async def set_filters(
-        self, name_1x: str | None = None, name_nx: str | None = None
-    ) -> None:
-        """Set 1x and/or Nx filters in one <SetFilter/> command."""
-        if name_1x is None and name_nx is None:
-            return
-        idx_1x = (
-            self._filter_name_to_val.get(name_1x, name_1x)
-            if name_1x is not None
-            else self._current_filter_1x_idx
-        )
-        idx_nx = (
-            self._filter_name_to_val.get(name_nx, name_nx)
-            if name_nx is not None
-            else self._current_filter_nx_idx
-        )
-        if idx_1x is None:
-            idx_1x = idx_nx
-        if idx_nx is None:
-            idx_nx = idx_1x
-        await self._send_command(
-            f"<SetFilter value={quoteattr(str(idx_nx))} value1x={quoteattr(str(idx_1x))}/>",
-            check_result=True,
-        )
-        self._current_filter_1x_idx = idx_1x
-        self._current_filter_nx_idx = idx_nx
-
-    async def set_filter_1x(self, name: str) -> None:
-        """Set 1x filter independently (<SetFilter value="{nx}" value1x="{1x}"/>)."""
-        await self.set_filters(name_1x=name)
-
-    async def set_filter_nx(self, name: str) -> None:
-        """Set Nx filter independently (<SetFilter value="{nx}" value1x="{1x}"/>)."""
-        await self.set_filters(name_nx=name)
-
-    async def set_shaper(self, name: str) -> None:
-        """Set shaper / modulator by name (<SetShaping value="{index}"/>)."""
-        val = self._shaper_name_to_val.get(name, name)
-        await self._send_command(
-            f"<SetShaping value={quoteattr(str(val))}/>", check_result=True
+    async def set_live_fields(self, fields: dict[str, str]) -> None:
+        """Apply live-lane fields immediately via POST /api/config/live."""
+        await self._request_json(
+            "POST",
+            "/api/config/live",
+            json_body={"fields": fields},
+            timeout=self.timeout,
         )
 
     async def set_output_mode(self, name: str) -> None:
-        """Set output mode by name (maps to HQPlayer index)."""
-        val = self._mode_name_to_val.get(name, name)
-        await self._send_command(
-            f"<SetMode value={quoteattr(str(val))}/>", check_result=True
-        )
-        self.invalidate_options_cache()
+        """Switch output mode immediately via POST /api/config/live."""
+        await self.set_live_fields({"mode": _mode_name_to_form_value(name)})
 
-    async def set_sample_rate(self, name: str) -> None:
-        """Set output sample rate by name (maps to HQPlayer value)."""
-        val = self._rate_name_to_val.get(name, name)
-        await self._send_command(
-            f"<SetRate value={quoteattr(str(val))}/>", check_result=True
-        )
+    async def set_filter_1x(self, name: str) -> None:
+        """Switch 1x filter immediately via POST /api/config/live."""
+        if self._active_chain == "sdm":
+            field_name = "oversampling1x"
+        elif self._active_chain == "pcm":
+            field_name = "filter1x"
+        else:
+            raise HQPTunerError("Cannot set 1x filter while output mode is [source]")
+        val = self._filter_name_to_value.get(name, name)
+        await self.set_live_fields({field_name: val})
 
-    async def set_matrix_profile(self, name: str) -> None:
-        """Set matrix profile (<MatrixSetProfile value="..."/>).
+    async def set_filter_nx(self, name: str) -> None:
+        """Switch Nx filter immediately via POST /api/config/live."""
+        if self._active_chain == "sdm":
+            field_name = "oversampling"
+        elif self._active_chain == "pcm":
+            field_name = "filter"
+        else:
+            raise HQPTunerError("Cannot set Nx filter while output mode is [source]")
+        val = self._filter_name_to_value.get(name, name)
+        await self.set_live_fields({field_name: val})
 
-        When HQPlayer is stopped with an empty playlist, MatrixSetProfile
-        updates the active profile but still returns result="Error" due to
-        clPlaylist::GetTrackFile(). Verify via MatrixGetProfile before failing.
-        """
-        try:
-            await self._send_command(
-                f"<MatrixSetProfile value={quoteattr(name)}/>", check_result=True
-            )
-        except HQPlayerCommandError:
-            if await self.get_matrix_profile() == name:
-                _LOGGER.debug(
-                    "MatrixSetProfile(%r) returned Error but profile is active; ignoring",
-                    name,
-                )
-                return
-            raise
+    async def set_shaper(self, name: str) -> None:
+        """Switch shaper / modulator immediately via POST /api/config/live."""
+        if self._active_chain == "sdm":
+            field_name = "modulator"
+        elif self._active_chain == "pcm":
+            field_name = "dither"
+        else:
+            raise HQPTunerError("Cannot set shaper while output mode is [source]")
+        val = self._shaper_name_to_value.get(name, name)
+        await self.set_live_fields({field_name: val})
 
     async def set_junk_filter(self, name: str) -> None:
-        """Set playback/junk filter by name (<SetJunkFilter value="..."/>)."""
-        val = self._junk_filter_name_to_val.get(name, name)
-        await self._send_command(
-            f"<SetJunkFilter value={quoteattr(str(val))}/>", check_result=True
+        """Switch playback / junk filter immediately via POST /api/config/live."""
+        idx = self._junk_name_to_idx.get(name, name)
+        await self.set_live_fields({"junk_filter": idx})
+
+    async def set_matrix_profile(self, name: str) -> None:
+        """Switch matrix profile immediately via POST /api/matrix/profile."""
+        await self._request_json(
+            "POST",
+            "/api/matrix/profile",
+            json_body={"action": "switch", "name": name},
+            timeout=self.timeout,
         )
+
+    async def set_volume(self, volume_db: float) -> None:
+        """Set playback volume immediately via POST /api/volume."""
+        await self._request_json(
+            "POST",
+            "/api/volume",
+            json_body={"level": f"{volume_db:.1f}"},
+            timeout=self.timeout,
+        )
+
+    async def load_config_profile(self, profile_name: str) -> None:
+        """Switch active HQPTuner configuration profile via POST /api/profile/load."""
+        name = profile_name.strip()
+        if not name:
+            raise HQPTunerError("Configuration profile name must not be empty")
+        await self._request_json(
+            "POST",
+            "/api/profile/load",
+            json_body={"name": name},
+            timeout=self.load_timeout,
+        )
+
+    async def apply_live_preset(self, preset_name: str) -> None:
+        """Apply a saved HQPTuner live preset via POST /api/livepresets/{name}/apply."""
+        name = preset_name.strip()
+        if not name:
+            raise HQPTunerError("Live preset name must not be empty")
+        encoded = quote(name, safe="")
+        await self._request_json(
+            "POST",
+            f"/api/livepresets/{encoded}/apply",
+            timeout=self.timeout,
+        )
+        self._last_live_preset = name

@@ -2,16 +2,22 @@
   "config": {
     "step": {
       "user": {
-        "title": "HQPlayer に接続",
-        "description": "HQPlayer のホスト（IP アドレス）と TCP Control API ポート（デフォルト 4321）を入力してください。",
+        "title": "HQPTuner に接続",
+        "description": "HQPTuner の URL／ホストとポート（デフォルト 8092）を入力してください。スペクトログラムは HQPlayer の TCP ポート 4322 に直接接続します。",
         "data": {
-          "host": "ホスト",
-          "port": "ポート"
+          "hqptuner_url": "HQPTuner URL またはホスト",
+          "hqptuner_port": "HQPTuner ポート",
+          "hqptuner_username": "ユーザー名（任意）",
+          "hqptuner_password": "パスワード（任意）",
+          "meter_host": "スペクトログラム接続先ホスト（空欄で HQPTuner ホスト）",
+          "meter_port": "スペクトログラム TCP ポート（デフォルト 4322）"
         }
       }
     },
     "error": {
-      "cannot_connect": "HQPlayer Control API に接続できませんでした",
+      "invalid_url": "HQPTuner の URL またはホストが不正です",
+      "auth_failed": "HQPTuner の認証に失敗しました",
+      "cannot_connect": "HQPTuner に接続できませんでした",
       "unknown": "予期しないエラーが発生しました"
     },
     "abort": {
@@ -37,12 +43,19 @@
             }
           },
           "hqptuner_section": {
-            "name": "HQPTuner（設定プロファイル切替）",
+            "name": "HQPTuner 接続設定（ポート 8092）",
             "data": {
-              "hqptuner_url": "HQPTuner URL またはホスト（空欄で無効）",
+              "hqptuner_url": "HQPTuner URL またはホスト",
               "hqptuner_port": "HQPTuner ポート（デフォルト 8092）",
               "hqptuner_username": "ユーザー名（任意）",
               "hqptuner_password": "パスワード（任意）"
+            }
+          },
+          "meter_section": {
+            "name": "スペクトログラム / レベルメーター（TCP 4322）",
+            "data": {
+              "meter_host": "HQPlayer ホスト（空欄で HQPTuner ホスト）",
+              "meter_port": "メーター TCP ポート（デフォルト 4322）"
             }
           }
         }

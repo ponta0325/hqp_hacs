@@ -25,7 +25,7 @@ class HQPlayerEntity(CoordinatorEntity[HQPlayerDataUpdateCoordinator]):
         self._attr_unique_id = f"{entry_id}_{key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry_id)},
-            name=f"HQPlayer ({coordinator.client.host})",
+            name=f"HQPlayer ({coordinator.meter_host})",
             manufacturer="Signalyst",
             model="HQPlayer",
         )

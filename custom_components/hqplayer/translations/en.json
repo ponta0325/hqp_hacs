@@ -2,16 +2,22 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect to HQPlayer",
-        "description": "Enter the host and TCP Control API port (default 4321) of your HQPlayer instance.",
+        "title": "Connect to HQPTuner",
+        "description": "Enter your HQPTuner URL/host and port (default 8092). Spectrogram metering connects directly to HQPlayer TCP port 4322.",
         "data": {
-          "host": "Host",
-          "port": "Port"
+          "hqptuner_url": "HQPTuner URL or Host",
+          "hqptuner_port": "HQPTuner Port",
+          "hqptuner_username": "Username (optional)",
+          "hqptuner_password": "Password (optional)",
+          "meter_host": "Spectrogram Host (optional, defaults to HQPTuner host)",
+          "meter_port": "Spectrogram TCP Port (default 4322)"
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to HQPlayer Control API",
+      "invalid_url": "Invalid HQPTuner URL or host",
+      "auth_failed": "HQPTuner authentication failed",
+      "cannot_connect": "Failed to connect to HQPTuner",
       "unknown": "Unexpected error"
     },
     "abort": {
@@ -37,12 +43,19 @@
             }
           },
           "hqptuner_section": {
-            "name": "HQPTuner (Configuration Profiles)",
+            "name": "HQPTuner Connection (Port 8092)",
             "data": {
-              "hqptuner_url": "HQPTuner URL or Host (leave blank to disable)",
+              "hqptuner_url": "HQPTuner URL or Host",
               "hqptuner_port": "HQPTuner Port (default 8092)",
               "hqptuner_username": "Username (optional)",
               "hqptuner_password": "Password (optional)"
+            }
+          },
+          "meter_section": {
+            "name": "Spectrogram / Level Meter (TCP 4322)",
+            "data": {
+              "meter_host": "HQPlayer Host (blank uses HQPTuner host)",
+              "meter_port": "Meter TCP Port (default 4322)"
             }
           }
         }
